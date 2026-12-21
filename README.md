@@ -1,6 +1,11 @@
-# Klavier zu MIDI
+# Piano Drop
 
 A small Mac app that turns piano recordings into MIDI files. Drop in a WAV, MP3 or M4A and a `.mid` appears next to the recording. Everything runs on your Mac; nothing is uploaded.
+
+<p>
+  <img src="docs/listening.jpg" width="49%" alt="Piano Drop while converting: colored note bars fall onto a keyboard behind a progress bar">
+  <img src="docs/done.jpg" width="49%" alt="Piano Drop when finished: 27 notes found, with buttons to show the MIDI file in Finder or convert another">
+</p>
 
 The transcription is done by [Transkun](https://github.com/Yujia-Yan/Transkun) by Yujia Yan, of which this repository is a fork. The app lives in [`app/`](app); the original code is unchanged.
 
@@ -9,17 +14,17 @@ The transcription is done by [Transkun](https://github.com/Yujia-Yan/Transkun) b
 You need an Apple Silicon Mac with macOS 14 or later, the Xcode command line tools and [uv](https://docs.astral.sh/uv/) (`brew install uv`).
 
 ```bash
-git clone https://github.com/deisterpixel/klavier-zu-midi.git
-cd klavier-zu-midi
+git clone https://github.com/deisterpixel/piano-drop.git
+cd piano-drop
 app/build.sh
 ```
 
-This creates `build/Klavier zu MIDI.app`, about 900 MB with its own Python and the model inside. Move it to your Applications folder. There is no ready-made download yet, because the app is not notarized by Apple.
+This creates `build/Piano Drop.app`, about 900 MB with its own Python and the model inside. Move it to your Applications folder. There is no ready-made download yet, because the app is not notarized by Apple.
 
 From the terminal:
 
 ```bash
-open -a "Klavier zu MIDI" recording.m4a
+open -a "Piano Drop" recording.m4a
 ```
 
 ## Good to know
@@ -28,10 +33,6 @@ open -a "Klavier zu MIDI" recording.m4a
 - Notes keep the timing you played. They are not aligned to a beat grid, and both hands share one track.
 - An existing `.mid` is never overwritten.
 - The very lowest and highest keys can be missed. In a test with 30 single notes from a real piano across the whole keyboard, 26 were found; C1 and the top three were missing, and one extra note was added.
-
-## Kurz auf Deutsch
-
-Klavieraufnahme (WAV, MP3, M4A) ins Fenster ziehen, die `.mid` liegt danach neben der Aufnahme. Alles läuft auf dem eigenen Mac.
 
 ---
 

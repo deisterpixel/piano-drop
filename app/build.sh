@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds "build/Klavier zu MIDI.app" with its own Python inside.
+# Builds "build/Piano Drop.app" with its own Python inside.
 # Needs an Apple Silicon Mac, Xcode command line tools and uv (brew install uv).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP="build/Klavier zu MIDI.app"
+APP="build/Piano Drop.app"
 RES="$APP/Contents/Resources"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES/app" "$RES/transkun"
@@ -37,6 +37,6 @@ done
 iconutil -c icns "$ICONS" -o "$RES/AppIcon.icns"
 
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-  app/KlavierZuMidi.swift -o "$APP/Contents/MacOS/KlavierZuMidi"
+  app/PianoDrop.swift -o "$APP/Contents/MacOS/PianoDrop"
 codesign --force --sign - "$APP"
 echo "$APP"

@@ -6,15 +6,18 @@ let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 
 NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 let tile = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824), xRadius: 185, yRadius: 185)
 tile.addClip()
-NSColor(white: 0.97, alpha: 1).setFill(); tile.fill()
-NSColor(white: 0.1, alpha: 1).setFill()
-NSRect(x: 100, y: 740, width: 824, height: 184).fill()
-for i in 1..<4 { NSRect(x: 100 + 206 * i - 4, y: 100, width: 8, height: 640).fill() }
-for i in 1..<4 {
-    NSBezierPath(roundedRect: NSRect(x: 100 + 206 * i - 62, y: 380, width: 124, height: 400), xRadius: 18, yRadius: 18).fill()
+func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor { NSColor(red: r / 255, green: g / 255, blue: b / 255, alpha: 1) }
+let dark = rgb(18, 20, 28), orange = rgb(242, 100, 58), amber = rgb(247, 178, 103), blue = rgb(122, 162, 247)
+dark.setFill(); tile.fill()
+// Falling notes: x, bottom, height.
+for (x, y, h, color) in [(132, 560, 190, blue), (338, 700, 150, blue), (544, 480, 230, orange), (750, 640, 170, amber)] {
+    color.setFill()
+    NSBezierPath(roundedRect: NSRect(x: x, y: y, width: 142, height: h), xRadius: 34, yRadius: 34).fill()
 }
-NSColor(red: 0.95, green: 0.35, blue: 0.2, alpha: 1).setFill()
-for (x, y, w) in [(170, 850, 180), (390, 800, 250), (690, 850, 150)] {
-    NSBezierPath(roundedRect: NSRect(x: x, y: y - 14, width: w, height: 28), xRadius: 14, yRadius: 14).fill()
-}
+// Keyboard.
+rgb(244, 241, 234).setFill(); NSRect(x: 100, y: 100, width: 824, height: 310).fill()
+dark.setFill()
+for i in 1..<4 { NSRect(x: 100 + 206 * i - 4, y: 100, width: 8, height: 310).fill() }
+for i in 1..<4 { NSRect(x: 100 + 206 * i - 58, y: 240, width: 116, height: 170).fill() }
+orange.setFill(); NSRect(x: 100, y: 404, width: 824, height: 22).fill()
 try rep.representation(using: .png, properties: [:])!.write(to: URL(filePath: CommandLine.arguments[1]))
