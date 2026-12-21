@@ -1,0 +1,7 @@
+torch==2.14.1
+torchaudio==2.11.1
+numpy==2.2.6
+scipy==1.15.3
+pretty-midi==0.2.11.post0
+mir-eval==0.8.2
+moduleconf==0.1.4
