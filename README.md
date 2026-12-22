@@ -17,7 +17,7 @@ Drop in a WAV, MP3 or M4A of your playing and get a `.mid` with every note, its 
 ![Model: Transkun](https://img.shields.io/badge/model-Transkun-8a5cd6)
 ![PyTorch](https://img.shields.io/badge/PyTorch-ee4c2c?logo=pytorch&logoColor=white)
 
-<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window converting a recording: colored note bars fall onto a keyboard behind a progress bar, with an earlier MIDI file listed below">
+<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window converting a recording: a waveform, the pitches in it, and notes falling onto a keyboard, with an earlier MIDI file listed below">
 
 <sub>Rendered from the app with sample files.</sub>
 
@@ -30,6 +30,7 @@ Drop in a WAV, MP3 or M4A of your playing and get a `.mid` with every note, its 
 
 ## Features
 
+- **See the sound turn into notes:** the window shows the waveform, the pitches found in it and the notes falling onto their keys.
 - **Drag and drop:** drop one or several recordings on the window, or click **Choose File**. Files are converted one after the other.
 - **The MIDI file lands next to the recording,** with the same name. An existing file is never overwritten; the new one gets a number instead.
 - **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model.
@@ -60,7 +61,7 @@ The app is signed ad hoc and not notarized by Apple, so it only opens on the Mac
 
 Open Piano Drop and drop a recording on the window. A 3½ minute recording took about 15 to 40 seconds on an M3 Max.
 
-<img src="docs/done.jpg" width="420" alt="Piano Drop after a conversion: 27 notes found, with buttons to show the MIDI file in Finder or convert another">
+<img src="docs/done.jpg" width="420" alt="Piano Drop after a conversion: 54 notes found, with buttons to show the MIDI file in Finder or convert another">
 
 From the terminal:
 
@@ -80,7 +81,7 @@ Good to know:
 2. [`app/convert.py`](app/convert.py) runs Transkun on it with PyTorch, in overlapping 16 second pieces. Transkun scores note intervals with a transformer and a semi-Markov model, described in *Scoring intervals using non-hierarchical transformer for automatic piano transcription* (Yan and Duan, ISMIR 2024).
 3. The notes and pedal events are written as a standard MIDI file.
 
-The app itself is one SwiftUI file, [`app/PianoDrop.swift`](app/PianoDrop.swift). It starts the converter, reads its progress and draws the falling notes. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
+The app itself is one SwiftUI file, [`app/PianoDrop.swift`](app/PianoDrop.swift). It starts the converter, reads its progress and draws the waveform, pitches and falling notes. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
 
 The Transkun code in [`transkun/`](transkun) is unchanged from the original. Its own README is in [`docs/transkun.md`](docs/transkun.md).
 

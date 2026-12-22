@@ -9,7 +9,7 @@ struct ReadmeHero: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            LinearGradient(colors: [Color(hex: 0x23293D), Color(hex: 0x0C0E14)], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Color(hex: 0x33244A), Color(hex: 0x110C18)], startPoint: .top, endPoint: .bottom)
             ForEach(Array(bars.enumerated()), id: \.offset) { _, bar in
                 RoundedRectangle(cornerRadius: 22).fill(bar.color.opacity(0.85))
                     .frame(width: 74, height: bar.height)
@@ -17,7 +17,7 @@ struct ReadmeHero: View {
             }
             keyboard.frame(height: 150).frame(maxHeight: .infinity, alignment: .bottom)
             ContentView()
-                .frame(width: 640, height: 560)
+                .frame(width: 640, height: 580)
                 .overlay(alignment: .topLeading) { trafficLights }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
@@ -29,8 +29,8 @@ struct ReadmeHero: View {
     }
 
     private var bars: [(x: CGFloat, height: CGFloat, gap: CGFloat, color: Color)] {
-        [(70, 210, 120, Palette.blue), (170, 330, 0, Palette.blue), (270, 150, 260, Palette.amber),
-         (930, 280, 0, Palette.orange), (1030, 170, 210, Palette.amber), (1130, 380, 40, Palette.orange)]
+        [(70, 210, 120, Palette.teal), (170, 330, 0, Palette.teal), (270, 150, 260, Palette.peach),
+         (930, 280, 0, Palette.accent), (1030, 170, 210, Palette.peach), (1130, 380, 40, Palette.accent)]
     }
 
     private var keyboard: some View {
@@ -39,14 +39,14 @@ struct ReadmeHero: View {
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 2) {
                     ForEach(0..<21, id: \.self) { k in
-                        Rectangle().fill(k == 1 ? Palette.blue : k == 9 ? Palette.orange : Palette.text)
+                        Rectangle().fill(k == 1 ? Palette.teal : k == 9 ? Palette.accent : Palette.text)
                     }
                 }
                 ForEach((1..<21).filter { ![0, 3].contains($0 % 7) }, id: \.self) { k in
                     RoundedRectangle(cornerRadius: 6).fill(Palette.background)
                         .frame(width: key * 0.6, height: 88).offset(x: CGFloat(k) * key - key * 0.31)
                 }
-                Rectangle().fill(Palette.orange).frame(height: 6)
+                Rectangle().fill(Palette.accent).frame(height: 6)
             }
         }
     }
@@ -67,7 +67,7 @@ struct ReadmeLogo: View {
         HStack(spacing: 18) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 120, height: 120)
             (Text("Piano ").foregroundColor(dark ? Palette.text : Palette.background)
-                + Text("Drop").foregroundColor(dark ? Palette.orange : Color(hex: 0xC2410C)))
+                + Text("Drop").foregroundColor(dark ? Palette.accent : Color(hex: 0xA23B62)))
                 .font(.system(size: 62, weight: .heavy)).fontWidth(.expanded)
         }
         .fixedSize()

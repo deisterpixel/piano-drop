@@ -98,14 +98,16 @@ final class Converter: ObservableObject {
 }
 
 enum Palette {
-    static let background = Color(hex: 0x12141C)
-    static let panel = Color(hex: 0x181B27)
-    static let line = Color(hex: 0x2A2F45)
-    static let text = Color(hex: 0xF4F1EA)
-    static let muted = Color(hex: 0xB9BED0)
-    static let orange = Color(hex: 0xF2643A)
-    static let amber = Color(hex: 0xF7B267)
-    static let blue = Color(hex: 0x7AA2F7)
+    static let background = Color(hex: 0x1A1424)
+    static let panel = Color(hex: 0x251C33)
+    static let line = Color(hex: 0x3A2E4D)
+    static let divider = Color(hex: 0x33284A)
+    static let text = Color(hex: 0xF6EBDD)
+    static let muted = Color(hex: 0xCDBFE3)
+    static let accent = Color(hex: 0xF2A7B8)
+    static let peach = Color(hex: 0xF7C59F)
+    static let teal = Color(hex: 0x6EC6B8)
+    static let outline = Color(hex: 0x5E4C7A)
 }
 
 extension Color {
@@ -114,68 +116,110 @@ extension Color {
     }
 }
 
-/// Note bars falling onto a keyboard. A key lights up while a bar passes it.
-struct FallingNotes: View {
+/// The sound turning into notes, top to bottom: the waveform, the pitches in it,
+/// and notes falling from those pitches onto their keys, which light up.
+struct SpectrumStage: View {
     let busy: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var clock = Clock()
 
-    /// Keeps its own time, so a change of speed never makes the bars jump.
+    /// Keeps its own time, so a change of speed never makes anything jump.
     final class Clock {
         var time = 40.0, speed = 1.0, last: Date?
         func advance(to now: Date, busy: Bool) {
             let step = min(now.timeIntervalSince(last ?? now), 0.1)
             last = now
-            speed += ((busy ? 3.2 : 1) - speed) * min(step * 3, 1)
+            speed += ((busy ? 3 : 1) - speed) * min(step * 3, 1)
             time += step * speed
         }
     }
 
-    private static let keys = 21
-    private static let keyboard = 58.0
-    private static let bars: [(key: Int, length: Double, speed: Double, offset: Double)] = (0..<20).map { i in
-        ((i * 8 + 3) % keys, 34 + Double(i * 37 % 80), 46 + Double(i * 13 % 5) * 9, Double(i * 211 % 700))
-    }
+    static let keys = 21
+    static let waveHeight = 72.0, pitchHeight = 58.0, keyboardHeight = 58.0
+    private static let hits = [1, 3, 4, 6, 8, 10, 11, 13, 15, 17, 18, 20]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { timeline in
-            Canvas { context, size in
-                clock.advance(to: timeline.date, busy: busy)
-                draw(context, size)
+        ZStack(alignment: .topLeading) {
+            TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { timeline in
+                Canvas { context, size in
+                    clock.advance(to: timeline.date, busy: busy)
+                    draw(context, size)
+                }
             }
+            label("AUDIO").offset(x: 10, y: 8)
+            label("PITCHES").offset(x: 10, y: Self.waveHeight + 8)
+            label("MIDI NOTES").offset(x: 10, y: Self.waveHeight + Self.pitchHeight + 10)
         }
         .accessibilityHidden(true)
     }
 
-    private func color(_ key: Int, _ index: Int) -> Color {
-        key < 9 ? Palette.blue : index % 3 == 0 ? Palette.amber : Palette.orange
+    private func label(_ text: String) -> some View {
+        Text(text).font(.system(size: 11, weight: .bold)).tracking(1.1).foregroundStyle(Palette.muted)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Palette.panel))
+    }
+
+    static func color(_ key: Int) -> Color {
+        key < 9 ? Palette.teal : key % 3 == 0 ? Palette.peach : Palette.accent
     }
 
     private func draw(_ context: GraphicsContext, _ size: CGSize) {
-        let floor = size.height - Self.keyboard
-        let key = size.width / Double(Self.keys)
-        var lit: [Int: Color] = [:]
+        let t = clock.time, width = size.width
+        let key = width / Double(Self.keys)
 
-        var sky = context
-        sky.clip(to: Path(CGRect(x: 0, y: 0, width: size.width, height: floor)))
-        for (i, bar) in Self.bars.enumerated() {
-            let span = floor + bar.length + 60
-            let bottom = (clock.time * bar.speed + bar.offset).truncatingRemainder(dividingBy: span)
-            let rect = CGRect(x: Double(bar.key) * key + 2, y: bottom - bar.length, width: key - 4, height: bar.length)
-            if bottom >= floor, rect.minY < floor { lit[bar.key] = color(bar.key, i) }
-            sky.opacity = busy ? 0.95 : 0.6
-            sky.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(color(bar.key, i)))
+        // Waveform, scrolling to the left.
+        var wave = Path()
+        for x in stride(from: 0.0, through: width, by: 2) {
+            let u = x + t * 80
+            let envelope = 0.25 + 0.75 * abs(sin(u / 640 * .pi * 3)) * (0.7 + 0.3 * sin(u / 640 * .pi * 10))
+            let point = CGPoint(x: x, y: Self.waveHeight / 2 + 30 * envelope * sin(u / 640 * .pi * 2 * 47))
+            if x == 0 { wave.move(to: point) } else { wave.addLine(to: point) }
+        }
+        context.stroke(wave, with: .color(Palette.text.opacity(0.85)), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+        context.stroke(Path { $0.move(to: CGPoint(x: 0, y: Self.waveHeight)); $0.addLine(to: CGPoint(x: width, y: Self.waveHeight)) },
+                       with: .color(Palette.line), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+
+        // Pitches: one bar above every key.
+        let floor = Self.waveHeight + Self.pitchHeight
+        let bar = (width - 4 - 3 * Double(Self.keys - 1)) / Double(Self.keys)
+        var pitches = context
+        pitches.opacity = 0.75
+        for i in 0..<Self.keys {
+            let level = 0.3 + 0.7 * (0.5 + 0.5 * sin(t * (2.2 + Double(i % 4) * 0.5) + Double(i) * 1.3))
+            let height = (24 + Double(i * 37 % 34)) * level
+            let rect = CGRect(x: 2 + Double(i) * (bar + 3), y: floor - height, width: bar, height: height)
+            pitches.fill(Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: 3, topTrailing: 3)),
+                         with: .color(Self.color(i)))
+        }
+        context.fill(Path(CGRect(x: 0, y: floor, width: width, height: 2)), with: .color(Palette.accent.opacity(0.45)))
+
+        // Notes falling from the pitches onto the keys.
+        let keysTop = size.height - Self.keyboardHeight
+        let zone = keysTop - floor - 2
+        var lit: [Int: Color] = [:]
+        var notes = context
+        notes.clip(to: Path(CGRect(x: 0, y: floor + 2, width: width, height: max(zone, 0))))
+        for (j, column) in Self.hits.enumerated() {
+            let length = 24 + Double(j * 13 % 34)
+            let phase = (t / (4.2 + Double(j % 3) * 0.6) + Double(j) * 0.37).truncatingRemainder(dividingBy: 1)
+            let top = floor + 2 - length + phase * (zone + 60)
+            if top + length >= keysTop, top < keysTop { lit[column] = Self.color(column) }
+            notes.opacity = min(phase / 0.08, 1)
+            let rect = CGRect(x: Double(column) * key + key * 0.08, y: top, width: key * 0.88, height: length)
+            notes.fill(Path(roundedRect: rect, cornerRadius: 5), with: .color(Self.color(column)))
         }
 
+        // Keyboard.
         for k in 0..<Self.keys {
-            let rect = CGRect(x: Double(k) * key, y: floor, width: key - 1, height: Self.keyboard)
+            let rect = CGRect(x: Double(k) * key, y: keysTop, width: key - 1, height: Self.keyboardHeight)
             context.fill(Path(rect), with: .color(lit[k] ?? Palette.text))
         }
         for k in 1..<Self.keys where ![0, 3].contains(k % 7) {
-            let rect = CGRect(x: Double(k) * key - key * 0.31, y: floor, width: key * 0.6, height: 34)
-            context.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(Palette.background))
+            let rect = CGRect(x: Double(k) * key - key * 0.3, y: keysTop, width: key * 0.6, height: 34)
+            context.fill(Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(bottomLeading: 3, bottomTrailing: 3)),
+                         with: .color(Palette.background))
         }
-        context.fill(Path(CGRect(x: 0, y: floor - 3, width: size.width, height: 3)), with: .color(Palette.orange))
+        context.fill(Path(CGRect(x: 0, y: keysTop, width: width, height: 3)), with: .color(Palette.accent))
     }
 }
 
@@ -185,9 +229,9 @@ struct PillButton: ButtonStyle {
         configuration.label
             .font(.system(size: 14, weight: .bold))
             .foregroundStyle(filled ? Palette.background : Palette.text)
-            .padding(.horizontal, 20).frame(height: 40)
-            .background(Capsule().fill(filled ? Palette.orange : .clear))
-            .overlay(Capsule().strokeBorder(filled ? .clear : Color(hex: 0x4A5070)))
+            .padding(.horizontal, 18).frame(height: 40)
+            .background(Capsule().fill(filled ? Palette.accent : .clear))
+            .overlay(Capsule().strokeBorder(filled ? .clear : Palette.outline))
             .contentShape(Capsule())
             .opacity(configuration.isPressed ? 0.75 : 1)
     }
@@ -204,65 +248,65 @@ extension View {
     }
 }
 
-/// The card in the middle: prompt, progress, result or error.
-struct Card: View {
+/// The line above the stage: prompt, progress, result or error.
+struct StatusBar: View {
     let job: Job?
     let choose: () -> Void
     let reset: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
+        HStack(spacing: 12) {
             switch job?.state {
             case nil, .waiting:
-                title("Drop a piano recording")
-                detail("WAV, MP3 or M4A in, MIDI file out.")
+                text("Drop a piano recording", "WAV, MP3 or M4A in, MIDI file out.")
                 Button("Choose File", action: choose).buttonStyle(PillButton())
             case .running(let part):
-                title("Listening…")
-                detail(job!.audio.lastPathComponent)
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Palette.line)
-                        Capsule().fill(Palette.orange).frame(width: max(8, geo.size.width * part))
-                            .animation(.easeOut(duration: 0.4), value: part)
+                VStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        title("Listening…")
+                        Spacer(minLength: 0)
+                        detail(job!.audio.lastPathComponent)
                     }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Palette.line)
+                            Capsule().fill(Palette.accent).frame(width: max(6, geo.size.width * part))
+                                .animation(.easeOut(duration: 0.4), value: part)
+                        }
+                    }
+                    .frame(height: 6)
+                    .accessibilityElement()
+                    .accessibilityLabel("Progress")
+                    .accessibilityValue("\(Int(part * 100)) percent")
                 }
-                .frame(height: 8)
-                .accessibilityElement()
-                .accessibilityLabel("Progress")
-                .accessibilityValue("\(Int(part * 100)) percent")
             case .done(let midi, let count):
-                Image(systemName: "checkmark").font(.system(size: 19, weight: .heavy))
-                    .foregroundStyle(Palette.background)
-                    .frame(width: 42, height: 42).background(Circle().fill(Palette.orange))
-                    .accessibilityHidden(true)
-                title("\(noteCount(count)) found")
-                detail("\(midi.lastPathComponent) is next to your recording.")
-                HStack(spacing: 10) {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([midi]) }
-                        .buttonStyle(PillButton())
-                    Button("Convert Another", action: reset).buttonStyle(PillButton(filled: false))
-                }
+                text("\(noteCount(count)) found", "\(midi.lastPathComponent) is next to your recording.")
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([midi]) }
+                    .buttonStyle(PillButton())
+                Button("Another", action: reset).buttonStyle(PillButton(filled: false))
             case .failed(let reason):
-                title("That didn’t work")
-                detail(job!.audio.lastPathComponent)
-                detail(reason)
+                text("That didn’t work", "\(job!.audio.lastPathComponent): \(reason)")
                 Button("Try Another File", action: reset).buttonStyle(PillButton())
             }
         }
-        .padding(24)
-        .frame(width: 390)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Palette.background.opacity(0.9)))
+        .frame(height: 56)
         .draggable(midiOf: job)
     }
 
+    private func text(_ heading: String, _ line: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            title(heading)
+            detail(line)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func title(_ text: String) -> some View {
-        Text(text).font(.system(size: 20, weight: .bold)).fontWidth(.expanded).multilineTextAlignment(.center)
+        Text(text).font(.system(size: 19, weight: .heavy)).lineLimit(1)
     }
 
     private func detail(_ text: String) -> some View {
-        Text(text).font(.system(size: 14)).foregroundStyle(Palette.muted)
-            .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.center)
+        Text(text).font(.system(size: 13)).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
     }
 }
 
@@ -307,8 +351,8 @@ struct JobRow: View {
     private var dot: Color {
         switch job.state {
         case .waiting, .running: Palette.muted
-        case .done: Palette.blue
-        case .failed: Palette.orange
+        case .done: Palette.teal
+        case .failed: Palette.accent
         }
     }
 }
@@ -324,31 +368,28 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Piano Drop").font(.system(size: 13, weight: .semibold)).fontWidth(.expanded)
+            Text("Piano Drop").font(.system(size: 13, weight: .bold)).tracking(0.8)
                 .frame(maxWidth: .infinity).frame(height: 32)
-            Rectangle().fill(Palette.line).frame(height: 1)
+            Rectangle().fill(Palette.divider).frame(height: 1)
             VStack(spacing: 12) {
-                ZStack {
-                    FallingNotes(busy: busy)
-                    Card(job: featured, choose: { choosing = true }, reset: { converter.featured = nil })
-                        .padding(.bottom, 58)
-                }
-                .frame(maxWidth: .infinity, minHeight: 330, maxHeight: .infinity)
-                .background(Palette.panel)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(targeted ? Palette.orange : Palette.line, lineWidth: targeted ? 3 : 1))
+                StatusBar(job: featured, choose: { choosing = true }, reset: { converter.featured = nil })
+                SpectrumStage(busy: busy)
+                    .frame(maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
+                    .background(Palette.panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(targeted ? Palette.accent : Palette.line, lineWidth: targeted ? 3 : 1))
                 if !others.isEmpty {
                     let rows = VStack(spacing: 8) { ForEach(others) { JobRow(job: $0) } }
                     if others.count > 2 { ScrollView { rows }.frame(height: 100) } else { rows }
                 }
             }
-            .padding(20)
+            .padding(16)
         }
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .ignoresSafeArea()
-        .frame(minWidth: 520, minHeight: 540)
+        .frame(minWidth: 560, minHeight: 520)
         .preferredColorScheme(.dark)
         .dropDestination(for: URL.self) { urls, _ in
             converter.add(urls)
@@ -380,6 +421,6 @@ struct PianoDropApp: App {
     var body: some Scene {
         Window("Piano Drop", id: "main") { ContentView() }
             .windowStyle(.hiddenTitleBar)
-            .defaultSize(width: 640, height: 560)
+            .defaultSize(width: 640, height: 580)
     }
 }
