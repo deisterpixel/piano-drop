@@ -5,7 +5,7 @@ struct Job: Identifiable {
     enum State {
         case waiting, running(Double), done(URL, Int), failed(String)
     }
-    let id = UUID()
+    var id = UUID()
     let audio: URL
     var state: State = .waiting
 }
@@ -339,8 +339,8 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 16)
                     .strokeBorder(targeted ? Palette.orange : Palette.line, lineWidth: targeted ? 3 : 1))
                 if !others.isEmpty {
-                    ScrollView { VStack(spacing: 8) { ForEach(others) { JobRow(job: $0) } } }
-                        .frame(height: others.count == 1 ? 46 : 100)
+                    let rows = VStack(spacing: 8) { ForEach(others) { JobRow(job: $0) } }
+                    if others.count > 2 { ScrollView { rows }.frame(height: 100) } else { rows }
                 }
             }
             .padding(20)
@@ -361,6 +361,13 @@ struct ContentView: View {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = CommandLine.arguments
+        guard let flag = args.firstIndex(of: "--readme-art"), flag + 1 < args.count else { return }
+        do { try renderReadmeArt(to: URL(filePath: args[flag + 1])) } catch { print(error); exit(1) }
+        exit(0)
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) { Converter.shared.add(urls) }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ notification: Notification) { Converter.shared.stop() }

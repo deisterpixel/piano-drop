@@ -1,17 +1,50 @@
-# Piano Drop
+<div align="center">
 
-A small Mac app that turns piano recordings into MIDI files. Drop in a WAV, MP3 or M4A and a `.mid` appears next to the recording. Everything runs on your Mac; nothing is uploaded.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+  <img src="docs/logo-light.png" width="440" alt="Piano Drop">
+</picture>
 
-<p>
-  <img src="docs/listening.jpg" width="49%" alt="Piano Drop while converting: colored note bars fall onto a keyboard behind a progress bar">
-  <img src="docs/done.jpg" width="49%" alt="Piano Drop when finished: 27 notes found, with buttons to show the MIDI file in Finder or convert another">
-</p>
+**Turn piano recordings into MIDI files on your Mac.**<br>
+Drop in a WAV, MP3 or M4A of your playing and get a `.mid` with every note, its timing, its velocity and the sustain pedal. Nothing leaves your Mac.
 
-The transcription is done by [Transkun](https://github.com/Yujia-Yan/Transkun) by Yujia Yan, of which this repository is a fork. The app lives in [`app/`](app); the original code is unchanged.
+[![License](https://img.shields.io/github/license/deisterpixel/piano-drop?color=1f7ed0)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/deisterpixel/piano-drop?color=3fa34d)](https://github.com/deisterpixel/piano-drop/commits/main)
+![Status: prototype](https://img.shields.io/badge/status-prototype-e58e0a)
+![macOS 14 or later on Apple Silicon](https://img.shields.io/badge/macOS-14%2B_Apple_Silicon-24292f?logo=apple&logoColor=white)<br>
+![App: Swift](https://img.shields.io/badge/app-Swift-f05138?logo=swift&logoColor=white)
+![Transcription: Python](https://img.shields.io/badge/transcription-Python-3776ab?logo=python&logoColor=white)
+![Model: Transkun](https://img.shields.io/badge/model-Transkun-8a5cd6)
+![PyTorch](https://img.shields.io/badge/PyTorch-ee4c2c?logo=pytorch&logoColor=white)
 
-## Build the app
+<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window converting a recording: colored note bars fall onto a keyboard behind a progress bar, with an earlier MIDI file listed below">
 
-You need an Apple Silicon Mac with macOS 14 or later, the Xcode command line tools and [uv](https://docs.astral.sh/uv/) (`brew install uv`).
+<sub>Rendered from the app with sample files.</sub>
+
+[Features](#features) · [Install](#install) · [Usage](#usage) · [How it works](#how-it-works) · [Accuracy](#accuracy) · [Uninstall](#uninstall)
+
+</div>
+
+> [!NOTE]
+> This is a working prototype. Converting WAV, MP3 and M4A files has been tested on one Mac with an M3 Max. Dragging files in and out of the window with the mouse has not been tested yet, and there is no ready-made download.
+
+## Features
+
+- **Drag and drop:** drop one or several recordings on the window, or click **Choose File**. Files are converted one after the other.
+- **The MIDI file lands next to the recording,** with the same name. An existing file is never overwritten; the new one gets a number instead.
+- **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model.
+- **Runs on your Mac:** on the graphics chip when it can, otherwise on the processor. Nothing is uploaded.
+- **Every format macOS can read:** WAV, MP3, M4A, AIFF, FLAC and more.
+- **One window, no settings.** Open the MIDI file in any music software, for example Logic Pro or GarageBand.
+
+## Requirements
+
+- A Mac with Apple Silicon and macOS 14 or later
+- The Xcode command line tools: `xcode-select --install`
+- [uv](https://docs.astral.sh/uv/): `brew install uv`
+- About 2 GB of free disk space while building
+
+## Install
 
 ```bash
 git clone https://github.com/deisterpixel/piano-drop.git
@@ -19,7 +52,15 @@ cd piano-drop
 app/build.sh
 ```
 
-This creates `build/Piano Drop.app`, about 900 MB with its own Python and the model inside. Move it to your Applications folder. There is no ready-made download yet, because the app is not notarized by Apple.
+This creates `build/Piano Drop.app`, about 900 MB with its own Python and the model inside. Move it to your Applications folder.
+
+The app is signed ad hoc and not notarized by Apple, so it only opens on the Mac that built it without a warning.
+
+## Usage
+
+Open Piano Drop and drop a recording on the window. A 3½ minute recording took about 15 to 40 seconds on an M3 Max.
+
+<img src="docs/done.jpg" width="420" alt="Piano Drop after a conversion: 27 notes found, with buttons to show the MIDI file in Finder or convert another">
 
 From the terminal:
 
@@ -27,303 +68,55 @@ From the terminal:
 open -a "Piano Drop" recording.m4a
 ```
 
-## Good to know
+Good to know:
 
-- Piano only. Other instruments give wrong notes.
-- Notes keep the timing you played. They are not aligned to a beat grid, and both hands share one track.
-- An existing `.mid` is never overwritten.
-- The very lowest and highest keys can be missed. In a test with 30 single notes from a real piano across the whole keyboard, 26 were found; C1 and the top three were missing, and one extra note was added.
+- **Piano only.** Other instruments give wrong notes.
+- **The notes keep the timing you played.** They are not aligned to a beat grid, and both hands share one track.
+- **The very lowest and highest keys can be missed** (see [Accuracy](#accuracy)).
 
----
+## How it works
 
-# Piano Transcription with Neural Semi-CRF
+1. macOS decodes the recording with its own `afconvert` to 44.1 kHz.
+2. [`app/convert.py`](app/convert.py) runs Transkun on it with PyTorch, in overlapping 16 second pieces. Transkun scores note intervals with a transformer and a semi-Markov model, described in *Scoring intervals using non-hierarchical transformer for automatic piano transcription* (Yan and Duan, ISMIR 2024).
+3. The notes and pedal events are written as a standard MIDI file.
 
+The app itself is one SwiftUI file, [`app/PianoDrop.swift`](app/PianoDrop.swift). It starts the converter, reads its progress and draws the falling notes. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
 
-This repo contains code for following papers for transcribing expressive piano performance into MIDI.
+The Transkun code in [`transkun/`](transkun) is unchanged from the original. Its own README is in [`docs/transkun.md`](docs/transkun.md).
 
-> Yujia Yan and Zhiyao Duan, Scoring intervals using non-hierarchical transformer for automatic piano transcription, in Proc. International Society for Music Information Retrieval Conference (ISMIR), 2024, [Paper](https://arxiv.org/abs/2404.09466)
-
-> Yujia Yan, Frank Cwitkowitz, Zhiyao Duan, Skipping the Frame-Level: Event-Based Piano Transcription With Neural Semi-CRFs, Advances in Neural Information Processing Systems, 2021, 
-[OpenReview](https://openreview.net/forum?id=DGA8XbJ8FVd), [paper](https://openreview.net/pdf?id=DGA8XbJ8FVd), [appendix](https://openreview.net/attachment?id=DGA8XbJ8FVd&name=supplementary_material)
-
-## Demo Video:
-[![Demo Video](https://img.youtube.com/vi/6P3kFHUBicw/0.jpg)](https://www.youtube.com/watch?v=6P3kFHUBicw)
-
-
-## pip installation
+The pictures in this README are drawn by the app:
 
 ```bash
-pip3 install transkun
+"build/Piano Drop.app/Contents/MacOS/PianoDrop" --readme-art docs
 ```
 
-The pip package provides a quick command for transcribing piano performance audio into midi:
+## Privacy
+
+The app makes no network connections. Your recordings and MIDI files stay where they are. Only `app/build.sh` downloads something: Python from the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) project and the packages from PyPI.
+
+## Accuracy
+
+Two tests with recordings of a real acoustic piano:
+
+| Test | Result |
+| --- | --- |
+| 30 single notes, every third key from A0 to C8 | 26 right; C1, F♯7, A7 and C8 missed; 1 extra note |
+| A 16-beat jazz piece in G with chords in both hands, put together from the same recordings, as WAV, MP3 and M4A | 54 of 54 notes right in all three formats |
+
+The second test is easier than a real performance, because it has no room sound and no pedal. A test with a played recording is still to come.
+
+## Uninstall
+
+Delete `Piano Drop.app`. macOS keeps the window position in one small file, which you can remove too:
 
 ```bash
-$ transkun input.mp3 output.mid
+defaults delete io.github.deisterpixel.piano-drop
 ```
 
-with cuda:
+To remove the build files, delete the `piano-drop` folder.
 
-```bash
-$ transkun input.mp3 output.mid --device cuda
-```
+## License
 
-**Note:** The code/pip package shipped checkpoint is trained **without pedal extension of notes**, and **with data augmentation**,which I believe is closer to a real performance. 
-Be cautious that the convention for the piano transcription task in previous works is extending all notes by sustain pedal durations. For more checkpoints, e.g, those reported in the paper, see [Model Cards](#model-cards)
+MIT, see [LICENSE](LICENSE). Transkun and its trained model are by Yujia Yan.
 
-**Colab Notebook** [Colab](https://colab.research.google.com/drive/1XuFNdYbcHBy3OyGCmtt2UGa2-PXjkJeo?usp=sharing)
-
-## Overview
-
-
-<img width="1405" alt="image" src="https://user-images.githubusercontent.com/1996534/183318064-db32dbef-500d-4710-93a1-10acd3eb8825.png">
-
-This system works as follows: 
-1. A score tensor is computed from the input audio that scores every possible intervals for whether or not being an event.
-2. The score tensor computed in (1) is then decoded by the proposed semi-CRF layer to obtain event intervals directly via dynamic programming (viterbi).
-3. Attributes, e.g., velocity and refined onset/offset position, associated with each interval are then predicted from the extracted event intervals from (2).
-
-### V2 
-In V2, as demonstrated in the ISMIR 2024 paper, the changes from V1 are:
-1. the model architecture is replaced with a transformer
-2. The Score module is simplified with Scaled Inner Product Interval Scaling. The noise score is now zero tensor for compatibility with V1.
-3. Segmentwise processing now handles incomplete events with a longer duration 
-
-## Basic Usage
-
-### The Semi-CRF Layer
-
-This code includes an neural semi-CRF module that is optimized for the problem domain.  
-
-Here is a minimal example for using this module:
-
-```python
-import CRF
-import torch
-
-T = 200
-NBatch = 4
-
-# representing the score for the interval [TBegin, TEnd]
-# dimensions: [TEnd, TBegin, NBatch]
-# only the lower triangular part is used
-score = ((torch.randn(T,  T, NBatch))).cuda()
-
-# representing the score for being not an interval, dimensions [TBegin, TBegin+1]
-noiseScore= ((torch.randn(T-1,  NBatch))).cuda()
-
-# a list of list of non-overlapping intervals
-intervals = [
-        [(0,2), (4,6),(6,6), (7,8)],
-        [(1,2), (3,5), (19,19)],
-        [(0,0),(4,7)],
-        [],
-        ]
-
-crf = CRF.NeuralSemiCRFInterval(score, noiseScore)
-
-## log probability
-logP = crf.logProb(intervals)
-
-## decoding
-decoded = crf.decode()
-
-## decoding starting from a given position, useful for segment based processing
-decoded = crf.decode(forcedStartPos = [4]*NBatch)
-```
-
-### Transcribing piano performance into a MIDI file
-
-```bash
-python3 -m transkun.transcribe -h
-
-usage: transcribe.py [-h] [--weight WEIGHT] [--conf CONF] [--device [DEVICE]] [--segmentHopSize SEGMENTHOPSIZE] [--segmentSize SEGMENTSIZE] audioPath outPath
-
-positional arguments:
-  audioPath             path to the input audio file
-  outPath               path to the output MIDI file
-
-options:
-  -h, --help            show this help message and exit
-  --weight WEIGHT       path to the pretrained weight
-  --conf CONF           path to the model conf
-  --device [DEVICE]     The device used to perform the most computations (optional), DEFAULT: cpu
-  --segmentHopSize SEGMENTHOPSIZE
-                        The segment hopsize for processing the entire audio file (s), DEFAULT: the value defined in model conf
-  --segmentSize SEGMENTSIZE
-                        The segment size for processing the entire audio file (s), DEFAULT: the value defined in model conf
-
-```
-
-This script can also be used directly as the command line command 'transkun' if the pip package is installed, e.g., 
-
-```bash
-$ transkun input.mp3 output.mid
-```
-
-## Model Cards
-
-|                  |Dataset                   |Activation|      |      |Note Onset|      |      |Note Onset+Offset|      |      |Note Onset+Offset+ vel.|      |      |pedal activation|      |      |pedal onset|      |      |pedal onset+offset|      |      |
-|------------------|--------------------------|----------|------|------|----------|------|------|-----------------|------|------|-----------------------|------|------|----------------|------|------|-----------|------|------|------------------|------|------|
-|Checkpoint     |                          |prec      |recall|F1    |prec      |recall|F1    |prec             |recall|F1    |prec                   |recall|F1    |prec            |recall|F1    |prec       |recall|F1    |prec              |recall|F1    |
-|[Transkun V2](https://drive.google.com/file/d/1pxGpO8eCdFxMRrXi_YUh7_uC0Ae26coB/view?usp=drive_link)       |Maestro V3                |0.9576    |0.9489|0.953 |0.9956    |0.9714|0.9832|0.9465           |0.9238|0.9349|0.9411                 |0.9186|0.9296|0.9671          |0.9453|0.9541|0.8909     |0.8421|0.8642|0.8632            |0.8165|0.8377|
-|                  |MAPS (ad hoc align)       |0.887     |0.8252|0.8535|0.8671    |0.9048|0.8849|0.6325           |0.6613|0.6461|0.4351                 |0.4551|0.4446|0.8498          |0.8547|0.8449|0.6521     |0.7182|0.6732|0.4903            |0.5427|0.5088|
-|                  |SMD                       |0.9203    |0.9491|0.934 |0.9816    |0.9766|0.979 |0.9013           |0.8968|0.899 |0.8255                 |0.8211|0.8232|0.9364          |0.9507|0.942 |0.8722     |0.8101|0.8388|0.803             |0.7471|0.773 |
-|[Transkun V2 Aug](https://drive.google.com/file/d/1Hg5ua8vYdtg1Y-MnXD0mLyhRK9Srd7hm/view?usp=drive_link)   |Maestro V3                |0.9495    |0.9522|0.9505|0.9971    |0.9715|0.984 |0.9437           |0.9197|0.9314|0.9386                 |0.9149|0.9264|0.9546          |0.9416|0.9454|0.8883     |0.8116|0.8453|0.8497            |0.7790|0.8102|
-|                  |MAPS (ad hoc align)       |0.9446    |0.8334|0.8843|0.9396    |0.9056|0.9219|0.7105           |0.6854|0.6975|0.5596                 |0.5401|0.5495|0.8893          |0.8389|0.8583|0.7313     |0.7529|0.7343|0.5499            |0.5650|0.5532|
-|                  |SMD                       |0.9389    |0.9518|0.9448|0.997     |0.9801|0.9884|0.9284           |0.9128|0.9205|0.8974                 |0.8823|0.8897|0.9491          |0.9428|0.9447|0.8788     |0.8043|0.8383|0.8208            |0.7526|0.7837|
-|[Transkun V2 No Ext](https://drive.google.com/file/d/1LKDJE7Pf4jGbpVeLE8Onxn9KhWVLCRjb/view?usp=drive_link)|Maestro V3 No Ext         |0.8671    |0.825 |0.8441|0.9984    |0.9691|0.9833|0.8271           |0.8034|0.8149|0.823                  |0.7995|0.8109|0.9498          |0.9518|0.9487|0.8872     |0.8105|0.8444|0.8413            |0.7723|0.8031|
-|                  |MAPS (ad hoc align) No Ext|0.9093    |0.6383|0.7465|0.941     |0.9044|0.922 |0.5577           |0.5369|0.5469|0.443                  |0.4266|0.4345|0.8753          |0.8471|0.8543|0.7107     |0.7525|0.721 |0.5331            |0.5612|0.5421|
-|                  |SMD No Ext                |0.8539    |0.8533|0.8524|0.9982    |0.9774|0.9876|0.7936           |0.7778|0.7855|0.7666                 |0.7513|0.7588|0.9483          |0.9453|0.9455|0.8812     |0.8067|0.8408|0.8215            |0.7539|0.7848|
-
-* onset deviations on MAPS deviates strongly from a Normal distribution, suggesting potential annotation issues.  ad hoc align is used to fix this bias. Offset deviations are still abnormal after this correction.
-* Aug means the model is trained with data augmentation
-* No Ext means without pedal extension
-* The default checkpoint shipped with the code/pip package is Transkun V2 No Pedal Ext. Currently it is fine-tuned from Transkun V2 Aug, will train from scratch in the future.
-* There's some minor bug fixes since the paper, the results listed here reflect the latest version which may differ slightly from the paper.
-
-## Handling the dataset
-
-### Converting to the same sampling rate
-
-We assume the data contains only the same sampling rate 44100hz. Therefore for the maestro dataset it is necessary to perform sampling rate conversion to 44100hz for the last two years (2017 and 2018) .  
-
-### Generating metadata files
-
-Assuming all audio files have already been converted to the same sampling rate, we iterate the entire dataset to combine the groundtruth midi and metadata into a single file.
-
-The following script will generate train.pt, val.pt and test.pt
-
-```bash
-python3 -m transkun.createDatasetMaestro -h
-usage: createDatasetMaestro.py [-h] [--noPedalExtension] datasetPath metadataCSVPath outputPath
-
-positional arguments:
-  datasetPath         folder path to the maestro dataset
-  metadataCSVPath     path to the metadata file of the maestro dataset (csv)
-  outputPath          path to the output folder
-
-optional arguments:
-  -h, --help          show this help message and exit
-  --noPedalExtension  Do not perform pedal extension according to the sustain pedal
-```
-
-This command will generate train.pt, dev.pt, test.pt in the outputPath.
-
-## Training
-
-After generating the metadata files, we can perform training using the dataset. During training, the audio waveforms will be fetched directly from the original .wav files.
-
-Firstly, generate a config template file for the model.:
-
-```bash
-mkdir checkpoint
-python3 -m moduleconf.generate Model:transkun.ModelTransformer > checkpoint/conf.json
-```
-
-Then we call the training script.
-
-```bash
-python3 -m transkun.train -h
-```
-
-## The Evaluation Module
-
-### Comparing the output MIDI files and the groundtruth MIDI files
-
-We also provide an out-of-box tool for computing metrics directly from output midi files.
-
-```bash
-usage: computeMetrics.py [-h] [--outputJSON OUTPUTJSON] [--noPedalExtension] [--applyPedalExtensionOnEstimated] [--nProcess [NPROCESS]] [--alignOnset] [--dither DITHER]
-                         [--pedalOffset PEDALOFFSET] [--onsetTolerance ONSETTOLERANCE]
-                         estDIR groundTruthDIR
-
-compute metrics directly from MIDI files.
-Note that estDIR should have the same folder structure as the groundTruthDIR.
-The MIDI files to evaluate should have the same extension as the ground truth.
-Metrics outputed are ordered by precision, recall, f1, overlap.
-
-positional arguments:
-  estDIR
-  groundTruthDIR
-
-options:
-  -h, --help            show this help message and exit
-  --outputJSON OUTPUTJSON
-                        path to save the output file for detailed metrics per audio file
-  --noPedalExtension    Do not perform pedal extension according to the sustain pedal for the ground truth
-  --applyPedalExtensionOnEstimated
-                        perform pedal extension for the estimated midi
-  --nProcess [NPROCESS]
-                        number of workers for multiprocessing
-  --alignOnset          whether or not to realign the onset.
-  --dither DITHER       amount of noise added to the prediction.
-  --pedalOffset PEDALOFFSET
-                        offset added to the groundTruth sustain pedal when extending notes
-  --onsetTolerance ONSETTOLERANCE
-                        onset tolerance, default: 0.05 (50ms)
-
-```
-
-Currently, we do not support evaluation of multitrack MIDIs.
-
-This command can also be used directly as the command line script 'transkunEval' if the pip package is installed.
-
-### Ploting the empirical cumulative distribution function to visualize the onset/offset accuracy
-
-Use the following script to plot the ECDF curve for onset/offset deviations:
-
-```bash
-usage: plotDeviation.py [-h] [--labels [LABELS ...]] [--offset] [--T T] [--output [OUTPUT]] [--noDisplay] [--cumulative] [--absolute] [--targetPitch TARGETPITCH]
-                        evalJsons [evalJsons ...]
-
-plot the empirical cumulative distribution function on onset/offset deviations
-
-positional arguments:
-  evalJsons             a seqeunce of the output json files from the computeMetrics script, the deviation output should be enabled
-
-options:
-  -h, --help            show this help message and exit
-  --labels [LABELS ...]
-                        specify labels to show on the legend
-  --offset              plot the offset deviation curve. If not specified, onset deviation curve will be plotted
-  --T T                 time limit(ms), default: 50ms
-  --output [OUTPUT]     filename to save
-  --noDisplay           Do not show the figure.
-  --cumulative          plot the empirical cumulative density. 
-  --absolute            use absolute deviation.
-  --targetPitch TARGETPITCH
-                        only plot specific number.
-
-```
-
-![loading-ag-1328](./assets/exampleDev.png)
-
-### Citation
-
-If you find this repository helpful, please consider citing:
-
-
-Bibtex:
-
-```bibtex
-@inproceedings{
-yan2021skipping,
-title={Skipping the Frame-Level: Event-Based Piano Transcription With Neural Semi-{CRF}s},
-author={Yujia Yan and Frank Cwitkowitz and Zhiyao Duan},
-booktitle={Advances in Neural Information Processing Systems},
-editor={A. Beygelzimer and Y. Dauphin and P. Liang and J. Wortman Vaughan},
-year={2021},
-url={https://openreview.net/forum?id=AzB2Pq7UFsA}
-}
-```
-
-
-```bibtex
-@inproceedings{yan2024scoring,
-  author    = {Yujia Yan and Zhiyao Duan},
-  title     = {Scoring Time Intervals Using Non-Hierarchical Transformer for Automatic Piano Transcription},
-  booktitle = {Proc. International Society for Music Information Retrieval Conference (ISMIR)},
-  year      = {2024},
-}
-```
+Apple, Mac, macOS, Apple Silicon, Logic Pro and GarageBand are trademarks of Apple Inc. Piano Drop is not affiliated with Apple.
