@@ -120,12 +120,18 @@ extension Color {
 /// and notes falling from those pitches onto their keys, which light up.
 struct SpectrumStage: View {
     let busy: Bool
+    /// Set while recording: the stage then shows the real input.
+    var live: LiveMeter? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var clock = Clock()
 
     /// Keeps its own time, so a change of speed never makes anything jump.
     final class Clock {
         var time = 40.0, speed = 1.0, last: Date?
+        // Live view: smoothed pitch levels and the notes they let fall.
+        var bars = [Double](repeating: 0, count: SpectrumStage.keys)
+        var lastDrop = [Double](repeating: 0, count: SpectrumStage.keys)
+        var drops: [(key: Int, born: Double, length: Double)] = []
         func advance(to now: Date, busy: Bool) {
             let step = min(now.timeIntervalSince(last ?? now), 0.1)
             last = now
@@ -169,12 +175,22 @@ struct SpectrumStage: View {
 
         // Waveform, scrolling to the left.
         var wave = Path()
-        for x in stride(from: 0.0, through: width, by: 2) {
+        let snapshot = live?.snapshot()
+        if let samples = snapshot?.samples, !samples.isEmpty {
+            let peak = samples.reduce(0) { max($0, abs($1)) }
+            let gain = 30 / Double(max(peak, 0.02))
+            for x in stride(from: 0.0, through: width, by: 1) {
+                let i = min(Int(x / width * Double(samples.count)), samples.count - 1)
+                let point = CGPoint(x: x, y: Self.waveHeight / 2 - Double(samples[i]) * gain)
+                if x == 0 { wave.move(to: point) } else { wave.addLine(to: point) }
+            }
+        }
+        else { for x in stride(from: 0.0, through: width, by: 2) {
             let u = x + t * 80
             let envelope = 0.25 + 0.75 * abs(sin(u / 640 * .pi * 3)) * (0.7 + 0.3 * sin(u / 640 * .pi * 10))
             let point = CGPoint(x: x, y: Self.waveHeight / 2 + 30 * envelope * sin(u / 640 * .pi * 2 * 47))
             if x == 0 { wave.move(to: point) } else { wave.addLine(to: point) }
-        }
+        } }
         context.stroke(wave, with: .color(Palette.text.opacity(0.85)), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
         context.stroke(Path { $0.move(to: CGPoint(x: 0, y: Self.waveHeight)); $0.addLine(to: CGPoint(x: width, y: Self.waveHeight)) },
                        with: .color(Palette.line), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
@@ -185,8 +201,14 @@ struct SpectrumStage: View {
         var pitches = context
         pitches.opacity = 0.75
         for i in 0..<Self.keys {
-            let level = 0.3 + 0.7 * (0.5 + 0.5 * sin(t * (2.2 + Double(i % 4) * 0.5) + Double(i) * 1.3))
-            let height = (24 + Double(i * 37 % 34)) * level
+            let height: Double
+            if let levels = snapshot?.levels {
+                clock.bars[i] = max(levels[i], clock.bars[i] * 0.9)
+                height = 3 + 52 * clock.bars[i]
+            } else {
+                let level = 0.3 + 0.7 * (0.5 + 0.5 * sin(t * (2.2 + Double(i % 4) * 0.5) + Double(i) * 1.3))
+                height = (24 + Double(i * 37 % 34)) * level
+            }
             let rect = CGRect(x: 2 + Double(i) * (bar + 3), y: floor - height, width: bar, height: height)
             pitches.fill(Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: 3, topTrailing: 3)),
                          with: .color(Self.color(i)))
@@ -199,9 +221,22 @@ struct SpectrumStage: View {
         var lit: [Int: Color] = [:]
         var notes = context
         notes.clip(to: Path(CGRect(x: 0, y: floor + 2, width: width, height: max(zone, 0))))
-        for (j, column) in Self.hits.enumerated() {
-            let length = 24 + Double(j * 13 % 34)
-            let phase = (t / (4.2 + Double(j % 3) * 0.6) + Double(j) * 0.37).truncatingRemainder(dividingBy: 1)
+        var falling: [(column: Int, length: Double, phase: Double)]
+        if snapshot != nil {
+            // Strong pitches drop a note onto their key.
+            for k in 0..<Self.keys where clock.bars[k] > 0.45 && t - clock.lastDrop[k] > 0.35 {
+                clock.lastDrop[k] = t
+                clock.drops.append((k, t, 18 + 30 * clock.bars[k]))
+            }
+            clock.drops.removeAll { t - $0.born > 2.6 }
+            falling = clock.drops.map { ($0.key, $0.length, (t - $0.born) / 2.6) }
+        } else {
+            falling = Self.hits.enumerated().map { j, column in
+                (column, 24 + Double(j * 13 % 34),
+                 (t / (4.2 + Double(j % 3) * 0.6) + Double(j) * 0.37).truncatingRemainder(dividingBy: 1))
+            }
+        }
+        for (column, length, phase) in falling {
             let top = floor + 2 - length + phase * (zone + 60)
             if top + length >= keysTop, top < keysTop { lit[column] = Self.color(column) }
             notes.opacity = min(phase / 0.08, 1)
@@ -253,13 +288,39 @@ struct StatusBar: View {
     let job: Job?
     let choose: () -> Void
     let reset: () -> Void
+    @ObservedObject var recorder = LiveRecorder.shared
 
     var body: some View {
         HStack(spacing: 12) {
-            switch job?.state {
+            if let started = recorder.started {
+                TimelineView(.periodic(from: started, by: 1)) { now in
+                    let seconds = max(Int(now.date.timeIntervalSince(started)), 0)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Circle().fill(Palette.accent).frame(width: 10, height: 10)
+                                .opacity(seconds % 2 == 0 ? 1 : 0.35)
+                                .animation(.easeInOut(duration: 0.5), value: seconds)
+                                .accessibilityHidden(true)
+                            title(String(format: "Recording %d:%02d", seconds / 60, seconds % 60))
+                        }
+                        detail("From \(recorder.deviceName). Solo piano only.")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Button("Stop & Convert") {
+                    if let url = recorder.stop() { Converter.shared.add([url]) }
+                }
+                .buttonStyle(PillButton())
+                .keyboardShortcut(.return, modifiers: [])
+                Button("Discard") { recorder.cancel() }.buttonStyle(PillButton(filled: false))
+            } else if let problem = recorder.problem {
+                text("Can’t record", problem)
+                Button("OK") { recorder.problem = nil }.buttonStyle(PillButton())
+            } else { switch job?.state {
             case nil, .waiting:
-                text("Drop a piano recording", "WAV, MP3 or M4A in, MIDI file out.")
+                text("Drop a piano recording", "Solo piano only. Audio file in, MIDI file out.")
                 Button("Choose File", action: choose).buttonStyle(PillButton())
+                liveMenu
             case .running(let part):
                 VStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -287,10 +348,33 @@ struct StatusBar: View {
             case .failed(let reason):
                 text("That didn’t work", "\(job!.audio.lastPathComponent): \(reason)")
                 Button("Try Another File", action: reset).buttonStyle(PillButton())
-            }
+            } }
         }
         .frame(height: 56)
         .draggable(midiOf: job)
+    }
+
+    /// Lists the audio inputs; picking one starts recording from it.
+    private var liveMenu: some View {
+        Menu {
+            Section("Record from") {
+                ForEach(recorder.inputs) { device in
+                    Button(device.isDefault ? "\(device.name) (default)" : device.name) { recorder.start(device) }
+                }
+            }
+            if recorder.inputs.isEmpty { Text("No audio inputs found") }
+        } label: {
+            Label("Record Live", systemImage: "waveform")
+        }
+        .menuStyle(.button)
+        .buttonStyle(PillButton(filled: false))
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onAppear { recorder.refreshInputs() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            recorder.refreshInputs()
+        }
+        .help("Record from an audio input, such as an interface or a virtual device")
     }
 
     private func text(_ heading: String, _ line: String) -> some View {
@@ -364,6 +448,7 @@ struct ContentView: View {
 
     private var featured: Job? { converter.jobs.first { $0.id == converter.featured } }
     private var others: [Job] { converter.jobs.reversed().filter { $0.id != converter.featured } }
+    @ObservedObject var recorder = LiveRecorder.shared
     private var busy: Bool { if case .running = featured?.state { true } else { false } }
 
     var body: some View {
@@ -373,7 +458,7 @@ struct ContentView: View {
             Rectangle().fill(Palette.divider).frame(height: 1)
             VStack(spacing: 12) {
                 StatusBar(job: featured, choose: { choosing = true }, reset: { converter.featured = nil })
-                SpectrumStage(busy: busy)
+                SpectrumStage(busy: busy && !recorder.recording, live: recorder.recording ? recorder.meter : nil)
                     .frame(maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
                     .background(Palette.panel)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -411,7 +496,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) { Converter.shared.add(urls) }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ notification: Notification) { Converter.shared.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        Converter.shared.stop()
+        _ = LiveRecorder.shared.stop()  // keeps what was recorded so far
+    }
 }
 
 @main

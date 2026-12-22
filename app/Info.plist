@@ -5,13 +5,14 @@
 <key>CFBundleExecutable</key><string>PianoDrop</string>
 <key>CFBundleIdentifier</key><string>io.github.deisterpixel.piano-drop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.1</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>1.2</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string></array>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Piano Drop records the audio input you choose and turns it into a MIDI file. Nothing leaves your Mac.</string>
 <key>CFBundleDocumentTypes</key><array><dict>
 <key>CFBundleTypeName</key><string>Audio</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>

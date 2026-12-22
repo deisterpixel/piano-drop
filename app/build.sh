@@ -37,6 +37,6 @@ done
 iconutil -c icns "$ICONS" -o "$RES/AppIcon.icns"
 
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-  app/PianoDrop.swift app/ReadmeArt.swift -o "$APP/Contents/MacOS/PianoDrop"
+  app/PianoDrop.swift app/LiveRecorder.swift app/ReadmeArt.swift -o "$APP/Contents/MacOS/PianoDrop"
 codesign --force --sign - "$APP"
 echo "$APP"
