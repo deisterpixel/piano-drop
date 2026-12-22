@@ -1,13 +1,20 @@
 """Convert piano recordings to MIDI files with Transkun (macOS).
 
-Usage: convert.py AUDIO [AUDIO ...]
+Usage: convert.py [--trim] [--no-pedal] [--min-velocity N] AUDIO [AUDIO ...]
+
+  --trim             start the MIDI file just before the first note
+  --no-pedal         leave out the sustain pedal
+  --min-velocity N   leave out notes softer than N (1 to 127)
 
 Writes a .mid next to every recording and never overwrites an existing file.
 Reads everything macOS can decode (WAV, MP3, M4A, AIFF, FLAC, ...).
 Status lines on stdout, tab separated, are read by the Mac app:
-  START <audio> | PROGRESS <0..1> | DONE <midi> <notes> | ERROR <audio> <reason>
+  START <audio> | PROGRESS <0..1> | ERROR <audio> <reason>
+  DONE <midi> <notes> <from> <to>
+From and to are the seconds of the recording that the MIDI file covers.
 Known reasons: unreadable, empty, no-notes, not-writable. Others are plain text.
 """
+import argparse
 import math
 import os
 import subprocess
@@ -87,29 +94,44 @@ def report_progress(model, n_samples):
     model.transcribeFrames = counted
 
 
-def convert(model, audio):
+def convert(model, audio, options):
     samples = read_audio(audio, model.fs)
     report_progress(model, len(samples))
     notes = model.transcribe(samples.to(DEVICE))
-    count = sum(note.pitch > 0 for note in notes)  # negative pitches are pedals
-    if count == 0:
+    # Negative pitches are pedals.
+    pedals = [] if options.no_pedal else [n for n in notes if n.pitch <= 0]
+    played = [n for n in notes if n.pitch > 0]
+    notes = [n for n in played if n.velocity >= options.min_velocity]
+    if not notes:
         raise ValueError("no-notes")
+    start, end = 0.0, len(samples) / model.fs
+    if options.trim:
+        # Leave a short lead-in, and let the last note ring. Notes left out for
+        # being too soft still count, since recordings are cut to this length.
+        start = max(min(n.start for n in played) - 0.3, 0.0)
+        end = min(max(n.end for n in played) + 2.5, end)
+        pedals = [n for n in pedals if n.end > start and n.start < end]
+        for n in notes + pedals:
+            n.start, n.end = max(n.start - start, 0.0), min(n.end, end) - start
     target = free_path(audio)
-    writeMidi(notes).write(str(target))
-    return target, count
+    writeMidi(notes + pedals).write(str(target))
+    return target, len(notes), round(start, 3), round(end, 3)
 
 
-def main(paths):
-    if not paths:
-        print(__doc__)
-        return 2
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--trim", action="store_true")
+    parser.add_argument("--no-pedal", action="store_true")
+    parser.add_argument("--min-velocity", type=int, default=0)
+    parser.add_argument("audio", nargs="+", type=Path)
+    options = parser.parse_args()
     torch.set_grad_enabled(False)
     model = load_model()
     failed = False
-    for path in map(Path, paths):
+    for path in options.audio:
         say("START", path)
         try:
-            say("DONE", *convert(model, path))
+            say("DONE", *convert(model, path, options))
         except PermissionError:
             failed = True
             say("ERROR", path, "not-writable")
@@ -120,4 +142,4 @@ def main(paths):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())

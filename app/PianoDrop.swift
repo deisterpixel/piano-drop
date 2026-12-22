@@ -3,10 +3,13 @@ import UniformTypeIdentifiers
 
 struct Job: Identifiable {
     enum State {
-        case waiting, running(Double), done(URL, Int), failed(String)
+        case waiting, running(Double), failed(String)
     }
     var id = UUID()
     let audio: URL
+    var live = false
+    /// A new live recording is cut to the music; everything else is left alone.
+    var fresh = false
     var state: State = .waiting
 }
 
@@ -14,15 +17,25 @@ struct Job: Identifiable {
 final class Converter: ObservableObject {
     static let shared = Converter()
     @Published var jobs: [Job] = []
-    /// The job shown in the middle of the window; nil shows the drop prompt.
+    /// The job shown in the middle of the window while no piece is open.
     @Published var featured: UUID?
     private var process: Process?
     private var current: UUID?
     private var buffer = Data()
+    private var result: (midi: URL, from: Double, to: Double)?
 
-    func add(_ urls: [URL]) {
-        jobs += urls.filter(\.isFileURL).map { Job(audio: $0) }
+    func add(_ urls: [URL], live: Bool = false, fresh: Bool = false) {
+        let new = urls.filter(\.isFileURL).map { Job(audio: $0, live: live, fresh: fresh) }
+        guard !new.isEmpty else { return }
+        jobs.removeAll { if case .failed = $0.state { true } else { false } }
+        jobs += new
+        Library.shared.close()
         startNext()
+    }
+
+    func dismiss(_ id: UUID) {
+        jobs.removeAll { $0.id == id }
+        if featured == id { featured = nil }
     }
 
     func stop() { process?.terminate() }
@@ -37,13 +50,14 @@ final class Converter: ObservableObject {
         }) else { return }
         current = job.id
         buffer = Data()
+        result = nil
         featured = job.id
         set(job.id, .running(0))
 
         let resources = Bundle.main.resourceURL!
         let p = Process()
         p.executableURL = resources.appending(path: "python/bin/python3")
-        p.arguments = ["-I", "-B", resources.appending(path: "app/convert.py").path, job.audio.path]
+        p.arguments = ["-I", "-B", resources.appending(path: "app/convert.py").path] + Prefs.converterOptions + ["--", job.audio.path]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
@@ -71,7 +85,7 @@ final class Converter: ObservableObject {
             let f = line.components(separatedBy: "\t")
             switch f[0] {
             case "PROGRESS" where f.count == 2: set(current, .running(Double(f[1]) ?? 0))
-            case "DONE" where f.count == 3: set(current, .done(URL(filePath: f[1]), Int(f[2]) ?? 0))
+            case "DONE" where f.count == 5: result = (URL(filePath: f[1]), Double(f[3]) ?? 0, Double(f[4]) ?? 0)
             case "ERROR" where f.count == 3: set(current, .failed(message(f[2])))
             default: break
             }
@@ -79,11 +93,28 @@ final class Converter: ObservableObject {
     }
 
     private func finished() {
-        if let job = jobs.first(where: { $0.id == current }), case .running = job.state {
-            set(current, .failed("The conversion stopped unexpectedly."))
+        guard let result, let job = jobs.first(where: { $0.id == current }) else {
+            if let job = jobs.first(where: { $0.id == current }), case .running = job.state {
+                set(current, .failed("The conversion stopped unexpectedly."))
+            }
+            process = nil
+            startNext()
+            return
         }
-        process = nil
-        startNext()
+        let trim = Prefs.on(Prefs.trim), markers = Prefs.on(Prefs.markers)
+        Task {
+            do {
+                let piece = try await Library.finish(audio: job.audio, midi: result.midi, live: job.live, cutting: job.fresh && trim,
+                                                     from: result.from, to: result.to, markers: markers)
+                Library.shared.add(piece)
+                dismiss(job.id)
+                // Show it, unless more is coming or another piece was opened in the meantime.
+                let more = jobs.contains { if case .waiting = $0.state { true } else { false } }
+                if !more, Library.shared.open == nil, !LiveRecorder.shared.live { Library.shared.select(piece) }
+            } catch { set(job.id, .failed(error.localizedDescription)) }
+            process = nil
+            startNext()
+        }
     }
 
     private func message(_ reason: String) -> String {
@@ -116,155 +147,13 @@ extension Color {
     }
 }
 
-/// The sound turning into notes, top to bottom: the waveform, the pitches in it,
-/// and notes falling from those pitches onto their keys, which light up.
-struct SpectrumStage: View {
-    let busy: Bool
-    /// Set while recording: the stage then shows the real input.
-    var live: LiveMeter? = nil
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var clock = Clock()
-
-    /// Keeps its own time, so a change of speed never makes anything jump.
-    final class Clock {
-        var time = 40.0, speed = 1.0, last: Date?
-        // Live view: smoothed pitch levels and the notes they let fall.
-        var bars = [Double](repeating: 0, count: SpectrumStage.keys)
-        var lastDrop = [Double](repeating: 0, count: SpectrumStage.keys)
-        var drops: [(key: Int, born: Double, length: Double)] = []
-        func advance(to now: Date, busy: Bool) {
-            let step = min(now.timeIntervalSince(last ?? now), 0.1)
-            last = now
-            speed += ((busy ? 3 : 1) - speed) * min(step * 3, 1)
-            time += step * speed
-        }
-    }
-
-    static let keys = 21
-    static let waveHeight = 72.0, pitchHeight = 58.0, keyboardHeight = 58.0
-    private static let hits = [1, 3, 4, 6, 8, 10, 11, 13, 15, 17, 18, 20]
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { timeline in
-                Canvas { context, size in
-                    clock.advance(to: timeline.date, busy: busy)
-                    draw(context, size)
-                }
-            }
-            label("AUDIO").offset(x: 10, y: 8)
-            label("PITCHES").offset(x: 10, y: Self.waveHeight + 8)
-            label("MIDI NOTES").offset(x: 10, y: Self.waveHeight + Self.pitchHeight + 10)
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text).font(.system(size: 11, weight: .bold)).tracking(1.1).foregroundStyle(Palette.muted)
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Palette.panel))
-    }
-
-    static func color(_ key: Int) -> Color {
-        key < 9 ? Palette.teal : key % 3 == 0 ? Palette.peach : Palette.accent
-    }
-
-    private func draw(_ context: GraphicsContext, _ size: CGSize) {
-        let t = clock.time, width = size.width
-        let key = width / Double(Self.keys)
-
-        // Waveform, scrolling to the left.
-        var wave = Path()
-        let snapshot = live?.snapshot()
-        if let samples = snapshot?.samples, !samples.isEmpty {
-            let peak = samples.reduce(0) { max($0, abs($1)) }
-            let gain = 30 / Double(max(peak, 0.02))
-            for x in stride(from: 0.0, through: width, by: 1) {
-                let i = min(Int(x / width * Double(samples.count)), samples.count - 1)
-                let point = CGPoint(x: x, y: Self.waveHeight / 2 - Double(samples[i]) * gain)
-                if x == 0 { wave.move(to: point) } else { wave.addLine(to: point) }
-            }
-        }
-        else { for x in stride(from: 0.0, through: width, by: 2) {
-            let u = x + t * 80
-            let envelope = 0.25 + 0.75 * abs(sin(u / 640 * .pi * 3)) * (0.7 + 0.3 * sin(u / 640 * .pi * 10))
-            let point = CGPoint(x: x, y: Self.waveHeight / 2 + 30 * envelope * sin(u / 640 * .pi * 2 * 47))
-            if x == 0 { wave.move(to: point) } else { wave.addLine(to: point) }
-        } }
-        context.stroke(wave, with: .color(Palette.text.opacity(0.85)), style: StrokeStyle(lineWidth: 2, lineJoin: .round))
-        context.stroke(Path { $0.move(to: CGPoint(x: 0, y: Self.waveHeight)); $0.addLine(to: CGPoint(x: width, y: Self.waveHeight)) },
-                       with: .color(Palette.line), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-
-        // Pitches: one bar above every key.
-        let floor = Self.waveHeight + Self.pitchHeight
-        let bar = (width - 4 - 3 * Double(Self.keys - 1)) / Double(Self.keys)
-        var pitches = context
-        pitches.opacity = 0.75
-        for i in 0..<Self.keys {
-            let height: Double
-            if let levels = snapshot?.levels {
-                clock.bars[i] = max(levels[i], clock.bars[i] * 0.9)
-                height = 3 + 52 * clock.bars[i]
-            } else {
-                let level = 0.3 + 0.7 * (0.5 + 0.5 * sin(t * (2.2 + Double(i % 4) * 0.5) + Double(i) * 1.3))
-                height = (24 + Double(i * 37 % 34)) * level
-            }
-            let rect = CGRect(x: 2 + Double(i) * (bar + 3), y: floor - height, width: bar, height: height)
-            pitches.fill(Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(topLeading: 3, topTrailing: 3)),
-                         with: .color(Self.color(i)))
-        }
-        context.fill(Path(CGRect(x: 0, y: floor, width: width, height: 2)), with: .color(Palette.accent.opacity(0.45)))
-
-        // Notes falling from the pitches onto the keys.
-        let keysTop = size.height - Self.keyboardHeight
-        let zone = keysTop - floor - 2
-        var lit: [Int: Color] = [:]
-        var notes = context
-        notes.clip(to: Path(CGRect(x: 0, y: floor + 2, width: width, height: max(zone, 0))))
-        var falling: [(column: Int, length: Double, phase: Double)]
-        if snapshot != nil {
-            // Strong pitches drop a note onto their key.
-            for k in 0..<Self.keys where clock.bars[k] > 0.45 && t - clock.lastDrop[k] > 0.35 {
-                clock.lastDrop[k] = t
-                clock.drops.append((k, t, 18 + 30 * clock.bars[k]))
-            }
-            clock.drops.removeAll { t - $0.born > 2.6 }
-            falling = clock.drops.map { ($0.key, $0.length, (t - $0.born) / 2.6) }
-        } else {
-            falling = Self.hits.enumerated().map { j, column in
-                (column, 24 + Double(j * 13 % 34),
-                 (t / (4.2 + Double(j % 3) * 0.6) + Double(j) * 0.37).truncatingRemainder(dividingBy: 1))
-            }
-        }
-        for (column, length, phase) in falling {
-            let top = floor + 2 - length + phase * (zone + 60)
-            if top + length >= keysTop, top < keysTop { lit[column] = Self.color(column) }
-            notes.opacity = min(phase / 0.08, 1)
-            let rect = CGRect(x: Double(column) * key + key * 0.08, y: top, width: key * 0.88, height: length)
-            notes.fill(Path(roundedRect: rect, cornerRadius: 5), with: .color(Self.color(column)))
-        }
-
-        // Keyboard.
-        for k in 0..<Self.keys {
-            let rect = CGRect(x: Double(k) * key, y: keysTop, width: key - 1, height: Self.keyboardHeight)
-            context.fill(Path(rect), with: .color(lit[k] ?? Palette.text))
-        }
-        for k in 1..<Self.keys where ![0, 3].contains(k % 7) {
-            let rect = CGRect(x: Double(k) * key - key * 0.3, y: keysTop, width: key * 0.6, height: 34)
-            context.fill(Path(roundedRect: rect, cornerRadii: RectangleCornerRadii(bottomLeading: 3, bottomTrailing: 3)),
-                         with: .color(Palette.background))
-        }
-        context.fill(Path(CGRect(x: 0, y: keysTop, width: width, height: 3)), with: .color(Palette.accent))
-    }
-}
-
 struct PillButton: ButtonStyle {
     var filled = true
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 14, weight: .bold))
+            .font(.system(size: 13, weight: .bold))
             .foregroundStyle(filled ? Palette.background : Palette.text)
-            .padding(.horizontal, 18).frame(height: 40)
+            .padding(.horizontal, 16).frame(height: 36)
             .background(Capsule().fill(filled ? Palette.accent : .clear))
             .overlay(Capsule().strokeBorder(filled ? .clear : Palette.outline))
             .contentShape(Capsule())
@@ -274,57 +163,88 @@ struct PillButton: ButtonStyle {
 
 func noteCount(_ n: Int) -> String { n == 1 ? "1 note" : "\(n) notes" }
 
-extension View {
-    /// Lets people drag a finished MIDI file straight into Logic or the Finder.
-    @ViewBuilder func draggable(midiOf job: Job?) -> some View {
-        if case .done(let midi, _) = job?.state {
-            onDrag { NSItemProvider(contentsOf: midi) ?? NSItemProvider() }
-        } else { self }
-    }
-}
-
-/// The line above the stage: prompt, progress, result or error.
+/// The line above the stage: the open piece, a prompt, progress or an error.
 struct StatusBar: View {
     let job: Job?
+    let open: OpenPiece?
+    @Binding var sidebar: Bool
     let choose: () -> Void
-    let reset: () -> Void
+    @State private var sources = false
     @ObservedObject var recorder = LiveRecorder.shared
+    @ObservedObject var library = Library.shared
+    @AppStorage(Prefs.german) private var german = false
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
+            Button { sidebar.toggle() } label: { Image(systemName: "sidebar.left") }
+                .buttonStyle(IconButton(active: sidebar))
+                .help(sidebar ? "Hide library" : "Show library")
+                .accessibilityLabel(sidebar ? "Hide library" : "Show library")
             if let started = recorder.started {
-                TimelineView(.periodic(from: started, by: 1)) { now in
-                    let seconds = max(Int(now.date.timeIntervalSince(started)), 0)
+                TimelineView(.periodic(from: started, by: 0.5)) { now in
+                    let quiet = now.date.timeIntervalSince(started) >= 3 && !recorder.paused && recorder.silent
+                    let blink = Int(now.date.timeIntervalSince(started) * 2) / 2 % 2 == 0
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 8) {
-                            Circle().fill(Palette.accent).frame(width: 10, height: 10)
-                                .opacity(seconds % 2 == 0 ? 1 : 0.35)
-                                .animation(.easeInOut(duration: 0.5), value: seconds)
+                            Image(systemName: recorder.paused ? "pause.fill" : recorder.recording ? "circle.fill" : "ear").font(.system(size: recorder.recording ? 11 : 15, weight: .semibold))
+                                .foregroundStyle(recorder.recording ? Palette.accent : Palette.teal)
+                                .opacity(blink || !recorder.recording || recorder.paused ? 1 : 0.35)
+                                .animation(.easeInOut(duration: 0.5), value: blink)
                                 .accessibilityHidden(true)
-                            title(String(format: "Recording %d:%02d", seconds / 60, seconds % 60))
+                            title(recorder.recording ? "\(recorder.paused ? "Paused" : "Recording") \(clock(recorder.seconds))" : "Listening").monospacedDigit()
                         }
-                        detail("From \(recorder.deviceName). Solo piano only.")
+                        detail(quiet ? "No sound from \(recorder.deviceName) yet." : recorder.recording ? "From \(recorder.deviceName). Solo piano only." : "Nothing is saved. Solo piano only.")
                     }
+                    .padding(.leading, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Button("Stop & Convert") {
-                    if let url = recorder.stop() { Converter.shared.add([url]) }
+                if recorder.recording {
+                    if let source = recorder.source { SourceIcon(source: source, size: 28).help(source.name).accessibilityLabel(source.name) }
+                    Button { recorder.togglePause() } label: {
+                        Label(recorder.paused ? "Resume" : "Pause", systemImage: recorder.paused ? "record.circle" : "pause.fill")
+                    }
+                    .buttonStyle(PillButton(filled: false)).keyboardShortcut(.space, modifiers: []).help("Space bar")
+                    Button("Stop & Convert") {
+                        if let url = recorder.stop() { Converter.shared.add([url], live: true, fresh: true) }
+                    }
+                    .buttonStyle(PillButton())
+                    .keyboardShortcut(.return, modifiers: [])
+                    Button { recorder.cancel(); recorder.listen() } label: { Image(systemName: "trash") }.buttonStyle(IconButton())
+                        .help("Discard this recording").accessibilityLabel("Discard")
+                } else {
+                    sourceButton
+                    Button { recorder.harmony.restart(at: recorder.meter.snapshot().time) } label: { Image(systemName: "arrow.counterclockwise") }
+                        .buttonStyle(IconButton()).help("Start over with key and chords, for the next piece").accessibilityLabel("Start over")
+                    Button { _ = recorder.stop(); recorder.source = nil } label: { Label("Stop", systemImage: "stop.fill") }.buttonStyle(PillButton(filled: false))
+                        .keyboardShortcut(.space, modifiers: []).help("Space bar")
+                    Button { recorder.record() } label: { Label("Record", systemImage: "circle.fill") }
+                        .buttonStyle(PillButton()).help("Record from here on")
                 }
-                .buttonStyle(PillButton())
-                .keyboardShortcut(.return, modifiers: [])
-                Button("Discard") { recorder.cancel() }.buttonStyle(PillButton(filled: false))
-            } else if let problem = recorder.problem {
-                text("Can’t record", problem)
-                Button("OK") { recorder.problem = nil }.buttonStyle(PillButton())
+            } else if let problem = recorder.problem ?? library.problem {
+                VStack(alignment: .leading, spacing: 2) {
+                    title("That didn’t work")
+                    Text(problem).font(.system(size: 12)).foregroundStyle(Palette.muted).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("OK") { recorder.problem = nil; library.problem = nil }.buttonStyle(PillButton())
+            } else if let open {
+                text(open.piece.name, "\(open.piece.live ? "Recorded" : "Imported") \(day(open.piece.date)) · \(noteCount(open.piece.notes)) · \(open.analysis.key.name(german: german))")
+                    .contentShape(Rectangle())
+                    // Drag the finished MIDI file straight into Logic or the Finder.
+                    .onDrag { NSItemProvider(contentsOf: open.piece.midiURL) ?? NSItemProvider() }
+                    .help("Drag this into your music software to use the MIDI file")
+                buttons
+                Menu { PieceActions(piece: open.piece) } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.button).buttonStyle(IconButton()).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("More")
             } else { switch job?.state {
             case nil, .waiting:
                 text("Drop a piano recording", "Solo piano only. Audio file in, MIDI file out.")
-                Button("Choose File", action: choose).buttonStyle(PillButton())
-                liveMenu
+                buttons
             case .running(let part):
                 VStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
-                        title("Listening…")
+                        title("Converting…")
                         Spacer(minLength: 0)
                         detail(job!.audio.lastPathComponent)
                     }
@@ -340,41 +260,46 @@ struct StatusBar: View {
                     .accessibilityLabel("Progress")
                     .accessibilityValue("\(Int(part * 100)) percent")
                 }
-            case .done(let midi, let count):
-                text("\(noteCount(count)) found", "\(midi.lastPathComponent) is next to your recording.")
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([midi]) }
-                    .buttonStyle(PillButton())
-                Button("Another", action: reset).buttonStyle(PillButton(filled: false))
+                .padding(.leading, 4)
             case .failed(let reason):
                 text("That didn’t work", "\(job!.audio.lastPathComponent): \(reason)")
-                Button("Try Another File", action: reset).buttonStyle(PillButton())
+                Button("OK") { Converter.shared.dismiss(job!.id) }.buttonStyle(PillButton())
             } }
         }
-        .frame(height: 56)
-        .draggable(midiOf: job)
+        .frame(height: 48)
     }
 
-    /// Lists the audio inputs; picking one starts recording from it.
-    private var liveMenu: some View {
-        Menu {
-            Section("Record from") {
-                ForEach(recorder.inputs) { device in
-                    Button(device.isDefault ? "\(device.name) (default)" : device.name) { recorder.start(device) }
+    @ViewBuilder private var buttons: some View {
+        Button(action: choose) { Label("Choose File", systemImage: "doc.badge.plus") }.buttonStyle(PillButton())
+        sourceButton
+        if let source = recorder.source {
+            Button { recorder.listen() } label: { Label("Listen", systemImage: "ear") }
+                .buttonStyle(PillButton(filled: false))
+                .help("Show live what \(source.name) plays")
+        }
+    }
+
+    /// Choosing a source shows at once what it plays.
+    private var sourceButton: some View {
+        Button { sources.toggle() } label: {
+            if let source = recorder.source {
+                HStack(spacing: 7) {
+                    SourceIcon(source: source)
+                    Text(source.name).lineLimit(1).truncationMode(.tail).frame(maxWidth: 84).fixedSize(horizontal: true, vertical: false)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.muted)
                 }
-            }
-            if recorder.inputs.isEmpty { Text("No audio inputs found") }
-        } label: {
-            Label("Record Live", systemImage: "waveform")
+            } else { Label("Live Input", systemImage: "waveform") }
         }
-        .menuStyle(.button)
         .buttonStyle(PillButton(filled: false))
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onAppear { recorder.refreshInputs() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            recorder.refreshInputs()
-        }
-        .help("Record from an audio input, such as an interface or a virtual device")
+        .help(recorder.source == nil ? "Choose an audio input or an open app to listen to or record" : "Choose another source")
+        .popover(isPresented: $sources, arrowEdge: .bottom) { SourceList { sources = false } }
+    }
+
+    private func day(_ date: Date) -> String {
+        let english = Locale(identifier: "en_GB"), time = date.formatted(.dateTime.hour().minute().locale(english))
+        if Calendar.current.isDateInToday(date) { return "today, \(time)" }
+        if Calendar.current.isDateInYesterday(date) { return "yesterday, \(time)" }
+        return date.formatted(.dateTime.day().month().year().locale(english))
     }
 
     private func text(_ heading: String, _ line: String) -> some View {
@@ -382,111 +307,173 @@ struct StatusBar: View {
             title(heading)
             detail(line)
         }
+        .padding(.leading, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func title(_ text: String) -> some View {
-        Text(text).font(.system(size: 19, weight: .heavy)).lineLimit(1)
+        Text(text).font(.system(size: 19, weight: .heavy)).lineLimit(1).truncationMode(.middle)
     }
 
     private func detail(_ text: String) -> some View {
-        Text(text).font(.system(size: 13)).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.middle)
+        Text(text).font(.system(size: 13)).foregroundStyle(Palette.muted).lineLimit(1).truncationMode(.tail)
     }
 }
 
-/// One line per earlier or waiting file.
+/// One line per file that is waiting, being converted in the background or has failed.
 struct JobRow: View {
     let job: Job
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(dot).frame(width: 9, height: 9).accessibilityHidden(true)
-            Text(name).lineLimit(1).truncationMode(.middle)
+            Circle().fill(failure == nil ? Palette.muted : Palette.accent).frame(width: 9, height: 9).accessibilityHidden(true)
+            Text(job.audio.lastPathComponent).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             Text(status).foregroundStyle(Palette.muted).monospacedDigit().lineLimit(1)
-            if case .done(let midi, _) = job.state {
-                Button { NSWorkspace.shared.activateFileViewerSelecting([midi]) } label: {
-                    Image(systemName: "folder").frame(width: 28, height: 28).contentShape(Rectangle())
+            if failure != nil {
+                Button { Converter.shared.dismiss(job.id) } label: {
+                    Image(systemName: "xmark").frame(width: 28, height: 28).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).help("Show in Finder").accessibilityLabel("Show in Finder")
+                .buttonStyle(.plain).help("Dismiss").accessibilityLabel("Dismiss")
             }
         }
-        .font(.system(size: 14))
-        .padding(.horizontal, 16).frame(height: 46)
+        .font(.system(size: 13))
+        .padding(.horizontal, 16).frame(height: 42)
         .background(RoundedRectangle(cornerRadius: 12).fill(Palette.panel))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.line))
-        .contentShape(Rectangle())
-        .draggable(midiOf: job)
     }
 
-    private var name: String {
-        if case .done(let midi, _) = job.state { midi.lastPathComponent } else { job.audio.lastPathComponent }
-    }
-
+    private var failure: String? { if case .failed(let reason) = job.state { reason } else { nil } }
     private var status: String {
         switch job.state {
         case .waiting: "Waiting"
-        case .running: "Listening…"
-        case .done(_, let count): noteCount(count)
+        case .running(let part): "Listening… \(Int(part * 100)) %"
         case .failed(let reason): reason
-        }
-    }
-
-    private var dot: Color {
-        switch job.state {
-        case .waiting, .running: Palette.muted
-        case .done: Palette.teal
-        case .failed: Palette.accent
         }
     }
 }
 
+/// Set while the README pictures are drawn: scrolling areas can't be drawn off screen.
+@MainActor var renderingArt = false
+
 struct ContentView: View {
     @ObservedObject var converter = Converter.shared
+    @ObservedObject var recorder = LiveRecorder.shared
+    @ObservedObject var library = Library.shared
     @State private var targeted = false
     @State private var choosing = false
+    @State private var sidebar = false
+    @AppStorage(Prefs.chords) private var sheet = true
+    @State private var enlarged: Chord?
+    @State private var arrangement = artArrangement
 
+    static let smallestWidth = 900.0
+
+    private var open: OpenPiece? { recorder.live ? nil : library.open }
     private var featured: Job? { converter.jobs.first { $0.id == converter.featured } }
-    private var others: [Job] { converter.jobs.reversed().filter { $0.id != converter.featured } }
-    @ObservedObject var recorder = LiveRecorder.shared
+    private var others: [Job] { converter.jobs.filter { open != nil || recorder.live || $0.id != converter.featured } }
     private var busy: Bool { if case .running = featured?.state { true } else { false } }
 
     var body: some View {
         VStack(spacing: 0) {
             Text("Piano Drop").font(.system(size: 13, weight: .bold)).tracking(0.8)
                 .frame(maxWidth: .infinity).frame(height: 32)
+                .overlay(alignment: .trailing) { if !renderingArt { gear } }
             Rectangle().fill(Palette.divider).frame(height: 1)
-            VStack(spacing: 12) {
-                StatusBar(job: featured, choose: { choosing = true }, reset: { converter.featured = nil })
-                SpectrumStage(busy: busy && !recorder.recording, live: recorder.recording ? recorder.meter : nil)
-                    .frame(maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
-                    .background(Palette.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(targeted ? Palette.accent : Palette.line, lineWidth: targeted ? 3 : 1))
-                if !others.isEmpty {
-                    let rows = VStack(spacing: 8) { ForEach(others) { JobRow(job: $0) } }
-                    if others.count > 2 { ScrollView { rows }.frame(height: 100) } else { rows }
-                }
+            HStack(spacing: 0) {
+                if sidebar { Sidebar() }
+                main.padding(16)
             }
-            .padding(16)
         }
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .ignoresSafeArea()
-        .frame(minWidth: 560, minHeight: 520)
+        .frame(minWidth: Self.smallestWidth + (sidebar ? Sidebar.width : 0), minHeight: sheet && (open != nil || recorder.live) ? 740 : 600)
         .preferredColorScheme(.dark)
         .dropDestination(for: URL.self) { urls, _ in
             converter.add(urls)
             return !urls.isEmpty
         } isTargeted: { targeted = $0 }
+        .modifier(PieceQuestions())
+        .sheet(isPresented: $library.exporting) { LeadSheetExport() }
+        .onChange(of: library.open?.piece.id) { enlarged = nil }
+        .onChange(of: recorder.live) { enlarged = nil }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.audio], allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { converter.add(urls) }
         }
     }
+
+    private var gear: some View {
+        SettingsLink { Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Palette.muted).frame(width: 40, height: 30).contentShape(Rectangle()) }
+            .buttonStyle(.plain).padding(.trailing, 6)
+            .help("Settings").accessibilityLabel("Settings")
+    }
+
+    private var main: some View {
+        VStack(spacing: 12) {
+            StatusBar(job: featured, open: open, sidebar: Binding(get: { sidebar }, set: { show in
+                sidebar = show
+                resizeWindow(width: show ? Sidebar.width : -Sidebar.width)
+            }), choose: { choosing = true })
+            if let open { Transport(open: open, arrangement: $arrangement) }
+            Group {
+                if let open, arrangement { ArrangementStage(open: open, shown: $arrangement) }
+                else if let open { PieceStage(open: open, keyboard: .full) }
+                else if recorder.live {
+                    LiveStage(meter: recorder.meter, listener: recorder.listener, harmony: recorder.harmony, keyboard: .full, recording: recorder.recording)
+                }
+                else { SpectrumStage(busy: busy) }
+            }
+            .overlay {
+                if let open { PieceChordDetail(open: open, chord: $enlarged) }
+                else if recorder.live { LiveChordDetail(harmony: recorder.harmony, meter: recorder.meter, chord: $enlarged) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 300, maxHeight: .infinity)
+            .background(Palette.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(targeted ? Palette.accent : Palette.line, lineWidth: targeted ? 3 : 1))
+            if let open { PieceChords(open: open, expanded: expanded, enlarged: $enlarged) }
+            else if recorder.live { LiveChords(harmony: recorder.harmony, meter: recorder.meter, expanded: expanded, enlarged: $enlarged) }
+            if !others.isEmpty {
+                let rows = VStack(spacing: 8) { ForEach(others) { JobRow(job: $0) } }
+                if others.count > 2 { ScrollView { rows }.frame(height: 92) } else { rows }
+            }
+        }
+    }
+
+    /// Whether the chord cards are shown, with the window growing by their height.
+    private var expanded: Binding<Bool> {
+        Binding(get: { sheet }, set: { show in
+            sheet = show
+            if !show { enlarged = nil }
+            resizeWindow(height: show ? ChordSheet.cardsHeight : -ChordSheet.cardsHeight)
+        })
+    }
+
+    /// Grows or shrinks the window by this much, within the screen and with its top left corner in place.
+    private func resizeWindow(width: Double = 0, height: Double = 0) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+              !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
+        var frame = window.frame
+        frame.size.width = min(max(frame.width + width, Self.smallestWidth), screen.width)
+        let tall = min(max(frame.height + height, 600), screen.height)
+        frame.origin.y += frame.height - tall
+        frame.size.height = tall
+        frame.origin.x = min(frame.minX, screen.maxX - frame.width)
+        frame.origin.y = max(frame.minY, screen.minY)
+        // After SwiftUI has applied the new smallest size.
+        DispatchQueue.main.async { window.setFrame(frame, display: true, animate: true) }
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Runs before files dropped on the app icon arrive, which need both.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        Prefs.register()
+        if !CommandLine.arguments.contains("--readme-art") { Library.shared.load() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         let args = CommandLine.arguments
         guard let flag = args.firstIndex(of: "--readme-art"), flag + 1 < args.count else { return }
@@ -509,6 +496,7 @@ struct PianoDropApp: App {
     var body: some Scene {
         Window("Piano Drop", id: "main") { ContentView() }
             .windowStyle(.hiddenTitleBar)
-            .defaultSize(width: 640, height: 580)
+            .defaultSize(width: 1180, height: 760)
+        Settings { SettingsView() }
     }
 }

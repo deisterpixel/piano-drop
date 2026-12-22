@@ -18,12 +18,12 @@ cp -cR "$SRC/." "$RES/python"
 rm -f "$RES/python/lib/python3.10/EXTERNALLY-MANAGED"
 uv pip install --quiet --compile-bytecode --python "$RES/python/bin/python3" -r app/requirements.txt
 
-cp app/convert.py "$RES/app/"
+cp app/convert.py app/listen.py "$RES/app/"
 cp -R transkun/. "$RES/transkun/"
 find "$RES/transkun" -name __pycache__ -prune -exec rm -rf {} +
 "$RES/python/bin/python3" -m compileall -q "$RES/transkun"
 # Fail here rather than in the finished app if a package is missing.
-"$RES/python/bin/python3" -I -B -c "import sys; sys.path.insert(0, '$RES/app'); import convert; convert.load_model()" 2>/dev/null ||
+"$RES/python/bin/python3" -I -B -c "import sys; sys.path.insert(0, '$RES/app'); import convert, listen; convert.load_model()" 2>/dev/null ||
   { echo "The bundled Python cannot load the model." >&2; exit 1; }
 cp LICENSE "$RES/"
 cp app/Info.plist "$APP/Contents/"
@@ -37,6 +37,7 @@ done
 iconutil -c icns "$ICONS" -o "$RES/AppIcon.icns"
 
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
-  app/PianoDrop.swift app/LiveRecorder.swift app/ReadmeArt.swift -o "$APP/Contents/MacOS/PianoDrop"
+  app/PianoDrop.swift app/Stage.swift app/PieceViews.swift app/Settings.swift app/Library.swift app/Player.swift \
+  app/Music.swift app/Meter.swift app/LeadSheet.swift app/Arrangement.swift app/LiveRecorder.swift app/Listener.swift app/AppTap.swift app/ReadmeArt.swift -o "$APP/Contents/MacOS/PianoDrop"
 codesign --force --sign - "$APP"
 echo "$APP"

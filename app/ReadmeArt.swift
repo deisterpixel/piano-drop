@@ -1,3 +1,4 @@
+import PDFKit
 import SwiftUI
 
 // Pictures for the README, drawn by the app itself:
@@ -5,7 +6,8 @@ import SwiftUI
 
 /// The real window in front of large falling notes and a keyboard.
 struct ReadmeHero: View {
-    private let size = CGSize(width: 1200, height: 720)
+    let open: OpenPiece
+    private let size = CGSize(width: 1200, height: 800)
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -13,16 +15,16 @@ struct ReadmeHero: View {
             ForEach(Array(bars.enumerated()), id: \.offset) { _, bar in
                 RoundedRectangle(cornerRadius: 22).fill(bar.color.opacity(0.85))
                     .frame(width: 74, height: bar.height)
-                    .position(x: bar.x, y: 560 - bar.height / 2 - bar.gap)
+                    .position(x: bar.x, y: 640 - bar.height / 2 - bar.gap)
             }
             keyboard.frame(height: 150).frame(maxHeight: .infinity, alignment: .bottom)
             ContentView()
-                .frame(width: 640, height: 580)
+                .frame(width: 960, height: 740)
                 .overlay(alignment: .topLeading) { trafficLights }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
                 .background(RoundedRectangle(cornerRadius: 12).fill(Palette.background).shadow(color: .black.opacity(0.6), radius: 50, y: 24))
-                .padding(.top, 70)
+                .padding(.top, 30)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
@@ -60,6 +62,33 @@ struct ReadmeHero: View {
     }
 }
 
+/// Whether the pictures show the bars large. Only set while drawing them.
+var artArrangement = false
+
+/// The arrangement in the window, and the lead sheet made from the same piece.
+struct ReadmeSheet: View {
+    let page: NSImage
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [Color(hex: 0x33244A), Color(hex: 0x110C18)], startPoint: .top, endPoint: .bottom)
+            ContentView()
+                .frame(width: 900, height: 740)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.background).shadow(color: .black.opacity(0.6), radius: 50, y: 24))
+                .offset(x: 36, y: 30)
+            Image(nsImage: page).resizable().frame(width: 410, height: 580)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .shadow(color: .black.opacity(0.65), radius: 40, y: 20)
+                .rotationEffect(.degrees(3))
+                .offset(x: 756, y: 190)
+        }
+        .frame(width: 1200, height: 800)
+        .clipped()
+    }
+}
+
 struct ReadmeLogo: View {
     let dark: Bool
 
@@ -76,12 +105,12 @@ struct ReadmeLogo: View {
 
 @MainActor
 func renderReadmeArt(to folder: URL) throws {
-    let converter = Converter.shared
-    let earlier = Job(audio: URL(filePath: "/Single notes.wav"), state: .done(URL(filePath: "/Single notes.mid"), 27))
-    var current = Job(audio: URL(filePath: "/Piece in G.wav"))
-    current.state = .running(0.62)
-    converter.jobs = [earlier, current]
-    converter.featured = current.id
+    renderingArt = true
+    // The same picture whatever is set on this Mac. Nothing of this is saved.
+    UserDefaults.standard.setVolatileDomain([Prefs.chords: true, Prefs.german: false], forName: UserDefaults.argumentDomain)
+    let open = samplePiece()
+    Library.shared.show(open)
+    Player.shared.seek(5.4)
 
     func save(_ view: some View, _ name: String, jpeg: Bool = false) throws {
         let renderer = ImageRenderer(content: view.environment(\.colorScheme, .dark))
@@ -93,7 +122,41 @@ func renderReadmeArt(to folder: URL) throws {
                         : rep.representation(using: .png, properties: [:])
         try data!.write(to: folder.appending(path: name))
     }
-    try save(ReadmeHero(), "hero.jpg", jpeg: true)
+    try save(ReadmeHero(open: open), "hero.jpg", jpeg: true)
+    var options = LeadSheet.Options()
+    options.title = "Evening Song"
+    let sheet = LeadSheet(midi: open.midi, analysis: open.analysis, meter: open.meter).pdf(options)
+    if let page = PDFDocument(data: sheet)?.page(at: 0) {
+        artArrangement = true
+        try save(ReadmeSheet(page: page.thumbnail(of: NSSize(width: 1230, height: 1740), for: .mediaBox)), "arrangement.jpg", jpeg: true)
+        artArrangement = false
+    }
     try save(ReadmeLogo(dark: false), "logo-light.png")
     try save(ReadmeLogo(dark: true), "logo-dark.png")
+}
+
+/// Eight bars of a made-up song for the picture, so that it shows nobody's recording.
+private func samplePiece() -> OpenPiece {
+    let bars: [(Int, [Int])] = [(43, [59, 62, 66, 74]), (42, [57, 62, 66, 69]), (40, [55, 59, 62, 71]), (48, [55, 59, 64, 67]),
+                                (45, [55, 60, 64, 72]), (38, [54, 57, 60, 66]), (43, [59, 62, 66, 71]), (43, [59, 62, 67, 79])]
+    var notes: [PianoNote] = []
+    for (i, (bass, chord)) in bars.enumerated() {
+        let start = Double(i) * 2
+        notes.append(PianoNote(pitch: bass, start: start, end: start + 1.9, velocity: 46))
+        for (j, pitch) in chord.enumerated() {
+            notes.append(PianoNote(pitch: pitch, start: start + Double(j) * 0.02, end: start + 1.7, velocity: 26 + j * 9))
+        }
+        notes.append(PianoNote(pitch: chord[3] + 12, start: start + 1, end: start + 1.45, velocity: 72 + i % 3 * 7))
+        notes.append(PianoNote(pitch: chord[2] + 12, start: start + 1.5, end: start + 1.95, velocity: 60 + i % 2 * 14))
+    }
+    let midi = MidiFile(notes: notes.sorted { $0.start < $1.start }), analysis = Analysis(midi)
+    let piece = Piece(audio: "/Evening Song.wav", midi: "/Evening Song.mid", date: .now, live: false, duration: 16.5,
+                      notes: notes.count, tonic: analysis.key.tonic, minor: analysis.key.minor, tempo: 120)
+    var open = OpenPiece(piece: piece, midi: midi, analysis: analysis)
+    open.wave = (0..<1650).map { i in
+        let t = Double(i) / 100, beat = t.truncatingRemainder(dividingBy: 1)
+        let level = Float(exp(-beat * 1.6) * (0.55 + 0.4 * abs(sin(t * 47))))
+        return (-level * 0.9, level)
+    }
+    return open
 }

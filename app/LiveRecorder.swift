@@ -62,44 +62,145 @@ enum AudioInputs {
     }
 }
 
-/// What the window shows while recording: the latest samples and how strongly
-/// each white key of the drawn keyboard (C3 to B5) sounds. Written on the audio
-/// thread, read when drawing.
+/// What the window shows while listening: the waveform, how strongly each white key of a piano
+/// (A0 to C8) sounds, and single notes as they are struck. This is a quick look for the eye; the
+/// MIDI file is made from the whole recording afterwards. Written on the audio thread, read when
+/// drawing.
 final class LiveMeter: @unchecked Sendable {
-    static let keys = 21
-    private let lock = NSLock()
-    private var samples = [Float](repeating: 0, count: 2048)
-    private var levels = [Double](repeating: 0, count: keys)
+    struct Snapshot {
+        /// The last seconds, lowest and highest sample at `OpenPiece.waveRate`.
+        let wave: [(Float, Float)]
+        let levels: [Double]
+        /// Notes of the last seconds; those still sounding end now.
+        let notes: [PianoNote]
+        let time: Double
+    }
 
-    func snapshot() -> (samples: [Float], levels: [Double]) {
+    static let keys = 52
+    /// Seconds of waveform to keep.
+    static let waveSeconds = 6.0
+    private struct Note {
+        let pitch: Int, start: Double
+        var end: Double?, peak: Double
+        /// The loudest tone around it, which it is compared with.
+        let reference: Double
+
+        /// The velocity is about what the MIDI file will say.
+        func piano(_ now: Double) -> PianoNote {
+            PianoNote(pitch: pitch, start: start, end: end ?? now, velocity: 25 + Int(60 * min(peak / max(reference, 1e-9), 1)))
+        }
+    }
+    private let lock = NSLock()
+    private var wave: [(Float, Float)] = []
+    private var levels = [Double](repeating: 0, count: keys)
+    private var notes: [Note] = []
+    private var time = 0.0
+    private var updated = Date.distantPast
+    private var held = false
+
+    // Only used on the audio thread. The history is long enough to tell low semitones apart,
+    // however small the pieces are in which a source delivers its sound.
+    private static let window = 8192
+    private var history = [Float]()
+    private var waiting = 0
+    private var chunk = [Float]()
+    private var frames: [[Double]] = []
+    private var reference = 0.0
+    /// For how many looks in a row a pitch has been clear. An attack is noise at first.
+    private var steady = [Int](repeating: 0, count: 88)
+
+    func snapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
-        return (samples, levels)
+        // Sound comes in steps; the clock in between keeps the notes moving evenly.
+        let now = held ? time : time + min(Date().timeIntervalSince(updated), 0.15)
+        return Snapshot(wave: wave, levels: levels, notes: notes.map { $0.piano(now) }, time: now)
     }
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        samples = [Float](repeating: 0, count: samples.count)
         levels = [Double](repeating: 0, count: Self.keys)
+        wave = []; chunk = []; steady = [Int](repeating: 0, count: 88)
+        notes = []; time = 0; history = []; waiting = 0; frames = []; reference = 0; held = false
     }
 
-    /// MIDI numbers of the white keys from C3, and the black key above each where there is one.
-    private static let whites: [(Int, Int?)] = (0..<keys).map { k in
-        let step = [0, 2, 4, 5, 7, 9, 11][k % 7], note = 48 + 12 * (k / 7) + step
-        return (note, [0, 2, 5, 7, 9].contains(step) ? note + 1 : nil)
+    /// While paused the picture stands still.
+    func hold() {
+        lock.lock(); defer { lock.unlock() }
+        levels = [Double](repeating: 0, count: Self.keys)
+        for i in notes.indices where notes[i].end == nil { notes[i].end = time }
+        history = []; frames = []
+        // Nothing moves on: the clock only runs with new sound.
+        held = true
     }
 
     func update(_ mono: [Float], rate: Double) {
-        let recent = Array(mono.suffix(samples.count))
-        let window = Array(mono.suffix(4096))
-        var magnitudes = Self.whites.map { white, black -> Double in
-            max(Self.magnitude(window, note: white, rate: rate), black.map { Self.magnitude(window, note: $0, rate: rate) } ?? 0)
+        history = (history + mono).suffix(Self.window)
+        waiting += mono.count
+        chunk += mono
+        let size = max(Int(rate / OpenPiece.waveRate), 1), ready = chunk.count / size
+        if ready > 0 {
+            let peaks = (0..<ready).map { i in
+                chunk[i * size..<(i + 1) * size].reduce(into: (Float.infinity, -Float.infinity)) { $0 = (min($0.0, $1), max($0.1, $1)) }
+            }
+            chunk.removeFirst(ready * size)
+            lock.lock()
+            wave = (wave + peaks).suffix(Int(Self.waveSeconds * OpenPiece.waveRate))
+            lock.unlock()
         }
-        let loudest = magnitudes.max() ?? 0
-        let loudness = min(max((20 * log10(max(loudest, 1e-9)) + 60) / 45, 0), 1)
-        magnitudes = magnitudes.map { loudest > 0 ? pow($0 / loudest, 2) * loudness : 0 }
+        // About 25 times a second is enough for the eye.
+        guard Double(waiting) >= rate / 25 else { return }
+        let step = Double(waiting) / rate
+        waiting = 0
+        let window = Array(history)
+        let all = Keyboard.full.range.map { Self.magnitude(window, note: $0, rate: rate) }
+        reference = max(all.max() ?? 0, reference * pow(0.75, step))
+        let clear = Self.fundamentals(all, floor: max(reference * 0.15, 0.0015))
+        for i in all.indices { steady[i] = clear[i] ? steady[i] + 1 : 0 }
+        let before = frames.count >= 4 ? frames[frames.count - 4] : frames.first ?? all.map { _ in 0 }
+        frames = (frames + [all]).suffix(5)
+
         lock.lock(); defer { lock.unlock() }
-        samples = Array(samples.dropFirst(recent.count)) + recent
-        levels = magnitudes
+        time += step
+        updated = Date()
+        held = false
+        for i in all.indices {
+            let pitch = i + 21, level = all[i]
+            if let n = notes.lastIndex(where: { $0.pitch == pitch && $0.end == nil }) {
+                notes[n].peak = max(notes[n].peak, level)
+                if level < notes[n].peak * 0.25 || level < 0.001 { notes[n].end = time }
+                else if steady[i] >= 2, level > before[i] * 1.8, time - notes[n].start > 0.2 {
+                    // Struck again while still sounding.
+                    notes[n].end = time - 0.03
+                    notes.append(Note(pitch: pitch, start: time, end: nil, peak: level, reference: reference))
+                }
+            } else if steady[i] == 2, level > before[i] * 1.5 {
+                notes.append(Note(pitch: pitch, start: time, end: nil, peak: level, reference: reference))
+            }
+        }
+        notes.removeAll { $0.end.map { time - $0 > LiveStage.seconds + 1 } ?? false }
+        let loudness = min(max((20 * log10(max(reference, 1e-9)) + 60) / 45, 0), 1)
+        var white = [Double](repeating: 0, count: Self.keys)
+        for i in all.indices where clear[i] {
+            let column = Keyboard.full.column(i + 21)
+            white[column] = max(white[column], min(all[i] / max(reference, 1e-9), 1) * loudness)
+        }
+        levels = white
+    }
+
+    /// The pitches that are tones of their own: louder than their neighbours, and not just an
+    /// overtone of a lower one.
+    private static func fundamentals(_ all: [Double], floor: Double) -> [Bool] {
+        var clear = [Bool](repeating: false, count: all.count)
+        for i in all.indices where all[i] > floor {
+            let peak = (i == 0 || all[i] > all[i - 1]) && (i + 1 == all.count || all[i] >= all[i + 1])
+            guard peak else { continue }
+            let overtone = [12, 19, 24, 28, 31, 34, 36].contains { step in
+                // The peak of a stretched overtone may land one key higher.
+                [i - step, i - step - 1].contains { $0 >= 0 && clear[$0] && all[i] < all[$0] * ($0 < 27 ? 2.5 : 1.2) }
+            }
+            clear[i] = !overtone
+        }
+        return clear
     }
 
     /// Goertzel: the strength of one frequency in the window, scaled to about 1 for a full-scale sine.
@@ -116,8 +217,8 @@ final class LiveMeter: @unchecked Sendable {
     }
 }
 
-/// Records the chosen input to a WAV file in Music/Piano Drop. Stopping hands the
-/// file to the converter, which writes the MIDI file next to it.
+/// Listens to the chosen source and shows what it hears. When recording, it also writes a WAV file
+/// to Music/Piano Drop; stopping hands that to the converter, which puts the MIDI file next to it.
 @MainActor
 final class LiveRecorder: ObservableObject {
     static let shared = LiveRecorder()
@@ -125,33 +226,84 @@ final class LiveRecorder: ObservableObject {
     @Published private(set) var deviceName = ""
     @Published var problem: String?
     @Published private(set) var inputs: [InputDevice] = []
+    @Published private(set) var apps: [AudioApp] = []
     let meter = LiveMeter()
+    /// Works out notes, key and chords while listening.
+    private(set) var listener: Listener?
+    private(set) var harmony = LiveHarmony()
 
-    var recording: Bool { started != nil }
+    /// Whether sound comes in, recorded or not.
+    var live: Bool { started != nil }
+    @Published private(set) var recording = false
+    /// Chosen in the window with `choose(_:)`.
+    @Published var source: Source?
+    @Published private(set) var paused = false
+
+    enum Source: Identifiable {
+        case input(InputDevice), app(AudioApp)
+        var id: String { switch self { case .input(let device): device.uid; case .app(let app): app.id } }
+        var name: String { switch self { case .input(let device): device.name; case .app(let app): app.name } }
+    }
+
     private var engine: AVAudioEngine?
+    private var tap: AnyObject?
     private var writer: Writer?
     private var url: URL?
 
-    /// Owns the file; the audio thread writes, the main thread closes.
+    /// Owns the file; the audio thread writes, the main thread opens and closes. Without a file it
+    /// only notes whether there is sound.
     final class Writer: @unchecked Sendable {
         private let lock = NSLock()
         private var file: AVAudioFile?
         private(set) var frames: AVAudioFramePosition = 0
+        private var loudest: Float = 0
+        private var paused = false
+        private var faded = false
         let stereo: AVAudioFormat
 
-        init(url: URL, rate: Double) throws {
-            stereo = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!
-            file = try AVAudioFile(forWriting: url, settings: [
-                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2,
+        init(rate: Double) { stereo = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)! }
+
+        func open(_ url: URL) throws {
+            let new = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: stereo.sampleRate, AVNumberOfChannelsKey: 2,
                 AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
             ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            lock.lock(); defer { lock.unlock() }
+            file = new
+            // In the middle of the music it starts softly, like after a pause.
+            faded = loudest > 0
+            loudest = 0
         }
 
-        func write(_ buffer: AVAudioPCMBuffer) {
+        func pause(_ on: Bool) { lock.lock(); defer { lock.unlock() }; paused = on }
+        var seconds: Double { lock.lock(); defer { lock.unlock() }; return Double(frames) / stereo.sampleRate }
+
+        /// Returns false while paused.
+        @discardableResult
+        func write(_ buffer: AVAudioPCMBuffer) -> Bool {
             lock.lock(); defer { lock.unlock() }
-            try? file?.write(from: buffer)
-            frames += AVAudioFramePosition(buffer.frameLength)
+            if paused, faded { return false }
+            // Fade out into a pause and back in, so that the joint does not click.
+            if paused != faded, let data = buffer.floatChannelData {
+                let n = Int(buffer.frameLength)
+                for i in 0..<n {
+                    let gain = Float(paused ? n - 1 - i : i) / Float(max(n - 1, 1))
+                    data[0][i] *= gain; data[1][i] *= gain
+                }
+                faded = paused
+            }
+            if let file {
+                try? file.write(from: buffer)
+                frames += AVAudioFramePosition(buffer.frameLength)
+            }
+            if let data = buffer.floatChannelData {
+                for i in 0..<Int(buffer.frameLength) { loudest = max(loudest, abs(data[0][i]), abs(data[1][i])) }
+            }
+            return true
         }
+
+        /// Whether nothing but digital silence has arrived.
+        var silent: Bool { lock.lock(); defer { lock.unlock() }; return loudest < 0.00003 }
 
         func close() {
             lock.lock(); defer { lock.unlock() }
@@ -159,17 +311,129 @@ final class LiveRecorder: ObservableObject {
         }
     }
 
-    func refreshInputs() { inputs = AudioInputs.all() }
+    /// True as long as no sound has come in.
+    var silent: Bool { writer?.silent ?? false }
 
-    func start(_ device: InputDevice) {
-        guard !recording else { return }
+    func refreshSources() {
+        inputs = AudioInputs.all()
+        apps = AudioApp.all()
+    }
+
+    var seconds: Double { writer?.seconds ?? 0 }
+
+    /// Takes this source and shows at once what it plays.
+    func choose(_ new: Source) {
+        guard !recording, !(live && new.id == source?.id) else { return }
+        stopListening()
+        source = new
+        listen()
+    }
+
+    /// Shows what the chosen source plays without saving anything.
+    func listen() { begin(recording: false) }
+
+    /// Records the chosen source. While listening it goes on from there.
+    func record() {
+        guard listening, let writer else { return begin(recording: true) }
+        do {
+            url = try Self.open(writer)
+            harmony.restart(at: meter.snapshot().time)
+            started = Date()
+            recording = true
+        } catch { problem = "Recording from \(deviceName) didn’t start: \(error.localizedDescription)" }
+    }
+
+    var listening: Bool { live && !recording }
+
+    func stopListening() {
+        guard listening else { return }
+        _ = stop()
+        problem = nil
+    }
+
+    /// Starts with the chosen source, if it is still there.
+    private func begin(recording: Bool) {
+        guard !live, let source else { return }
+        refreshSources()
+        Player.shared.pause()  // or it would be heard as well
+        switch source {
+        case .input(let device):
+            guard let now = inputs.first(where: { $0.uid == device.uid }) else { return missing("\(device.name) is not connected.") }
+            start(now, recording: recording)
+        case .app(let app):
+            guard let now = apps.first(where: { $0.id == app.id }) else { return missing("\(app.name) is not open.") }
+            start(now, recording: recording)
+        }
+    }
+
+    private func missing(_ text: String) {
+        problem = text
+        source = nil
+    }
+
+    func togglePause() {
+        guard recording, let writer else { return }
+        paused.toggle()
+        writer.pause(paused)
+    }
+
+    /// Takes what an open app plays. The app stays audible.
+    func start(_ app: AudioApp, recording: Bool) {
+        guard !live, #available(macOS 14.2, *) else { return }
+        problem = nil
+        var file: URL?, opened: Writer?, listener: Listener?
+        do {
+            let meter = meter
+            meter.reset()
+            let tap = try AppTap(app: app) { rate in
+                let writer = Writer(rate: rate)
+                if recording { file = try Self.open(writer) }
+                let ear = Listener(rate: rate)
+                opened = writer
+                listener = ear
+                return Self.tap(writer: writer, meter: meter, listener: ear, rate: rate)
+            }
+            self.tap = tap
+            began(app.name, writer: opened, listener: listener, url: file)
+        } catch {
+            listener?.stop()
+            if let file { try? FileManager.default.removeItem(at: file) }
+            missing("Listening to \(app.name) didn’t start: \(error.localizedDescription)")
+        }
+    }
+
+    private func began(_ name: String, writer: Writer?, listener: Listener?, url: URL?) {
+        self.writer = writer
+        self.listener = listener
+        self.url = url
+        harmony = LiveHarmony()
+        deviceName = name
+        recording = url != nil
+        started = Date()
+    }
+
+    /// Gives the writer a new file.
+    private static func open(_ writer: Writer) throws -> URL {
+        let url = try newFile()
+        try writer.open(url)
+        return url
+    }
+
+    private static func newFile() throws -> URL {
+        let stamp = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) at \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
+                                               timeZone: .current, calendar: .current))
+        return try folder().appending(path: "Live Recording \(stamp).wav")
+    }
+
+    func start(_ device: InputDevice, recording: Bool) {
+        guard !live else { return }
         problem = nil
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: begin(device)
+        case .authorized: begin(device, recording: recording)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { granted in
                 Task { @MainActor in
-                    if granted { self.begin(device) } else { self.denied() }
+                    if granted { self.begin(device, recording: recording) } else { self.denied() }
                 }
             }
         default: denied()
@@ -177,10 +441,12 @@ final class LiveRecorder: ObservableObject {
     }
 
     private func denied() {
+        source = nil
         problem = "Piano Drop may not use audio inputs. Allow it in System Settings › Privacy & Security › Microphone."
     }
 
-    private func begin(_ device: InputDevice) {
+    private func begin(_ device: InputDevice, recording: Bool) {
+        guard !live else { return }  // answered the question about the microphone twice
         let engine = AVAudioEngine()
         let input = engine.inputNode
         var id = device.id
@@ -190,33 +456,31 @@ final class LiveRecorder: ObservableObject {
         }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            problem = "\(device.name) sends no audio."
+            missing("\(device.name) sends no audio.")
             return
         }
         do {
-            let folder = try Self.folder()
-            let stamp = Date().formatted(.verbatim("\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) at \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
-                                                   timeZone: .current, calendar: .current))
-            let url = folder.appending(path: "Live Recording \(stamp).wav")
-            let writer = try Writer(url: url, rate: format.sampleRate)
+            let writer = Writer(rate: format.sampleRate)
+            let url = recording ? try Self.open(writer) : nil
             let meter = meter, rate = format.sampleRate
             meter.reset()
-            input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.tap(writer: writer, meter: meter, rate: rate))
-            try engine.start()
+            let listener = Listener(rate: rate)
+            input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.tap(writer: writer, meter: meter, listener: listener, rate: rate))
+            do { try engine.start() } catch {
+                listener.stop()
+                if let url { try? FileManager.default.removeItem(at: url) }
+                throw error
+            }
             self.engine = engine
-            self.writer = writer
-            self.url = url
-            deviceName = device.name
-            started = Date()
-            UserDefaults.standard.set(device.uid, forKey: "inputDevice")
+            began(device.name, writer: writer, listener: listener, url: url)
         } catch {
             input.removeTap(onBus: 0)
-            problem = "Recording from \(device.name) didn’t start: \(error.localizedDescription)"
+            missing("Listening to \(device.name) didn’t start: \(error.localizedDescription)")
         }
     }
 
     /// Runs on the audio thread, so it must not belong to the main actor.
-    nonisolated static func tap(writer: Writer, meter: LiveMeter, rate: Double) -> AVAudioNodeTapBlock {
+    nonisolated static func tap(writer: Writer, meter: LiveMeter, listener: Listener, rate: Double) -> AVAudioNodeTapBlock {
         { buffer, _ in
             guard let channels = buffer.floatChannelData, buffer.frameLength > 0,
                   let out = AVAudioPCMBuffer(pcmFormat: writer.stereo, frameCapacity: buffer.frameLength),
@@ -227,27 +491,39 @@ final class LiveRecorder: ObservableObject {
             for side in 0..<2 {
                 target[side].update(from: channels[min(side, count - 1)], count: n)
             }
-            writer.write(out)
-            meter.update((0..<n).map { (target[0][$0] + target[1][$0]) / 2 }, rate: rate)
+            guard writer.write(out) else { return meter.hold() }
+            let mono = (0..<n).map { (target[0][$0] + target[1][$0]) / 2 }
+            meter.update(mono, rate: rate)
+            listener.hear(mono)
         }
     }
 
-    /// Ends the recording and returns the file, or nil if it was too short to use.
+    /// Ends listening and returns the recording, or nil if there is nothing to convert.
     func stop() -> URL? {
-        guard let engine, let writer, let url else { return nil }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        guard let writer else { return nil }
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        if #available(macOS 14.2, *) { (tap as? AppTap)?.stop() }
         writer.close()
-        let seconds = Double(writer.frames) / writer.stereo.sampleRate
-        self.engine = nil; self.writer = nil; self.url = nil
+        listener?.stop()
+        listener = nil
+        let seconds = writer.seconds, silent = writer.silent, fromApp = tap != nil, url = url
+        engine = nil; tap = nil; self.writer = nil; self.url = nil
+        // A moment without sound is no reason to complain when nothing was recorded.
+        let heardNothing = url == nil && silent && fromApp && -(started?.timeIntervalSinceNow ?? 0) > 3
         started = nil
+        recording = false
+        paused = false
         meter.reset()
-        if seconds < 1 {
+        guard url != nil || heardNothing else { return nil }
+        if let url {
+            if seconds >= 1, !silent { return url }
             try? FileManager.default.removeItem(at: url)
-            problem = "The recording was too short."
-            return nil
         }
-        return url
+        problem = url != nil && (!silent || seconds < 1) ? "The recording was too short."
+            : fromApp ? "No sound came from \(deviceName). Check System Settings › Privacy & Security › Screen & System Audio Recording."
+            : "No sound came from \(deviceName)."
+        return nil
     }
 
     func cancel() {
@@ -255,11 +531,8 @@ final class LiveRecorder: ObservableObject {
         problem = nil
     }
 
-    var lastDeviceUID: String? { UserDefaults.standard.string(forKey: "inputDevice") }
-
     static func folder() throws -> URL {
-        let music = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0]
-        let folder = music.appending(path: "Piano Drop")
+        let folder = Prefs.folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
     }

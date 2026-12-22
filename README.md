@@ -6,7 +6,7 @@
 </picture>
 
 **Turn piano recordings into MIDI files on your Mac.**<br>
-Drop in a WAV, MP3 or M4A of your playing, or record it live, and get a `.mid` with every note, its timing, its velocity and the sustain pedal. Nothing leaves your Mac.
+Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input or from any app that is open on your Mac. You get a `.mid` with every note, its timing, its velocity and the sustain pedal, the chords bar by bar, and a lead sheet as a PDF. Nothing leaves your Mac.
 
 [![License](https://img.shields.io/github/license/deisterpixel/piano-drop?color=1f7ed0)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/deisterpixel/piano-drop?color=3fa34d)](https://github.com/deisterpixel/piano-drop/commits/main)
@@ -17,31 +17,42 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live, and get a `.mid` w
 ![Model: Transkun](https://img.shields.io/badge/model-Transkun-8a5cd6)
 ![PyTorch](https://img.shields.io/badge/PyTorch-ee4c2c?logo=pytorch&logoColor=white)
 
-<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window converting a recording: a waveform, the pitches in it, and notes falling onto a keyboard, with an earlier MIDI file listed below">
+<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window with an open piece: a chord timeline, buttons for the arrangement and the lead sheet, the waveform, key, chord and notes of the moment, notes falling onto 88 keys, and hand positions for every chord">
 
-<sub>Rendered from the app with sample files.</sub>
+<sub>Rendered from the app with a made-up sample piece.</sub>
 
 [Features](#features) · [Install](#install) · [Usage](#usage) · [How it works](#how-it-works) · [Accuracy](#accuracy) · [Uninstall](#uninstall)
+
+<img src="docs/arrangement.jpg" width="100%" alt="The arrangement of the same piece, eight bars with one chord each above the keyboard, and the first page of its lead sheet with chord diagrams and both hands in notation">
+
+<sub>The arrangement and the lead sheet of the same sample piece.</sub>
 
 </div>
 
 > [!NOTE]
-> This is a working prototype. Converting WAV, MP3 and M4A files has been tested on one Mac with an M3 Max. Recording from a live input has been tested without a real input device so far. Dragging files in and out of the window with the mouse has not been tested yet, and there is no ready-made download.
+> This is a working prototype. Converting WAV, MP3 and M4A files has been tested on one Mac with an M3 Max. Recording from an audio input and from an open app has been tested with a few real takes. The arrangement and the lead sheet have been checked with a handful of pieces; their tempo and bars are estimates. Dragging files in and out of the window with the mouse has not been tested yet, and there is no ready-made download.
 
 ## Features
 
-- **See the sound turn into notes:** the window shows the waveform, the pitches found in it and the notes falling onto their keys.
 - **Drag and drop:** drop one or several recordings on the window, or click **Choose File**. Files are converted one after the other.
-- **Record live:** click **Record Live** and pick an audio input: a microphone, an audio interface or a virtual device from a routing app such as [OSX Patchbay](https://github.com/deisterpixel/OSX-Patchbay). Click **Stop & Convert** when you are done and the MIDI file is made from the whole recording.
+- **Any open app as a source:** under **Live Input** you can pick a microphone, an audio interface, a virtual device or any app that is open on your Mac, such as a music player, a browser or your music software.
+- **See it live:** keys light up with the sound at once. Notes, velocity, chords with hand positions and an early guess of the key appear while you play.
+- **Record live,** with pause. Click **Stop & Convert** when you are done and the MIDI file is made from the whole recording.
+- **Watch and listen:** play the recording or its MIDI file while the notes fall onto all 88 keys. Their colour shows the velocity, from soft teal to loud pink.
+- **Key and chords:** the app finds the key, the chord of the moment with its step in the key, and every chord change. **Chords in This Piece** lists each chord with a simple position for both hands. Click one to see it large; while the piece plays, the large view follows the music.
+- **Arrangement:** click **Arrangement** to see every bar with its chords, large enough to read at the piano, four bars to a line. The bar that is playing is marked, and a click on a bar plays from there. The keyboard and the chord list stay below.
+- **Lead sheet as a PDF:** click **Lead Sheet** to save the piece on paper: both hands in notation, the melody on one staff, or only bars and chords to play along. Chord names stand above the bars, with a small keyboard diagram for each chord if you like.
+- **Tempo and bars:** the app estimates the tempo, 3/4 or 4/4 time and where the bars start. **Tempo & Bars** lets you correct all three, and the piece remembers it.
+- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Right-click a piece to rename it, show it in the Finder or delete it.
+- **No silence:** silence before the first and after the last note is removed. You can turn this off.
+- **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model, with the key and chords as markers for your music software.
 - **The MIDI file lands next to the recording,** with the same name. An existing file is never overwritten; the new one gets a number instead.
-- **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model.
 - **Runs on your Mac:** on the graphics chip when it can, otherwise on the processor. Nothing is uploaded.
 - **Every format macOS can read:** WAV, MP3, M4A, AIFF, FLAC and more.
-- **One window, no settings.** Open the MIDI file in any music software, for example Logic Pro or GarageBand.
 
 ## Requirements
 
-- A Mac with Apple Silicon and macOS 14 or later
+- A Mac with Apple Silicon and macOS 14 or later (14.2 or later to record open apps)
 - The Xcode command line tools: `xcode-select --install`
 - [uv](https://docs.astral.sh/uv/): `brew install uv`
 - About 2 GB of free disk space while building
@@ -62,19 +73,40 @@ The app is signed ad hoc and not notarized by Apple, so it only opens on the Mac
 
 Open Piano Drop and drop a recording on the window. A 3½ minute recording took about 15 to 40 seconds on an M3 Max.
 
-<img src="docs/done.jpg" width="420" alt="Piano Drop after a conversion: 54 notes found, with buttons to show the MIDI file in Finder or convert another">
+The piece opens when it is done. Press the space bar to play it, click the chord timeline to jump, and drag its title into your music software to use the MIDI file.
 
-### Record live
+### Arrangement and lead sheet
 
-1. Click **Record Live** and choose an input. The first time, macOS asks whether Piano Drop may use audio inputs.
-2. Play. The window shows the waveform and the pitches it hears while you play.
-3. Click **Stop & Convert**, or **Discard** to throw the take away.
+1. Open a piece and click **Arrangement**. The falling notes make room for the bars; click **Arrangement** again to go back.
+2. If the bars do not sit right, click **Tempo & Bars**: set the tempo, halve or double it, switch between 3/4 and 4/4, or move the first beat earlier or later. **Back to the Estimate** undoes it.
+3. Click **Lead Sheet** next to it, or **Export Lead Sheet…** in the ••• menu. Choose what to show, a title and a name, check the preview and click **Save PDF…**.
+
+### Listen and record live
+
+1. Click **Live Input** and choose an audio input, such as a microphone, an interface or a virtual device, or an open app. The first time, macOS asks for permission. For apps you can change it in System Settings › Privacy & Security › Screen & System Audio Recording.
+2. What it plays is shown at once. Nothing is saved until you click **Record**.
+3. The keyboard is at the top: a key lights up when its note is heard, and the note drops out of it into the last four seconds below. **Chords So Far** collects the chords; their names follow about a second behind. This is a preview: when you stop a recording, all of it is analyzed again in more detail.
+4. Click **Pause** or press the space bar for a break. The break is left out of the recording.
+5. Click **Stop & Convert**, or the trash button to throw the take away.
 
 The recording is saved as a WAV file in `Music/Piano Drop`, and the MIDI file is written next to it. The notes are made after you stop, from the whole take, so they are as accurate as with a file. For a 3 minute take this takes about 15 to 30 seconds.
 
-To record what another app plays, route its sound to a virtual input first, for example with [OSX Patchbay](https://github.com/deisterpixel/OSX-Patchbay): add Piano Drop as a target and choose **Patchbay 1** or **Patchbay 2** in the **Record Live** menu. Only use recordings you are allowed to copy.
+An app you record keeps playing on your speakers. Only record what you are allowed to copy.
 
-From the terminal:
+### Settings
+
+Click the gear or press ⌘, to choose:
+
+| Setting | Default |
+| --- | --- |
+| Remove silence at the start and end. Live recordings are cut to the same length, files you import are never changed | On |
+| Include the sustain pedal | On |
+| Write key and chords into the MIDI file | On |
+| Ignore very soft notes, below a velocity you choose | Off |
+| Note names: English (B, B♭) or German (H, B) | English |
+| Folder for live recordings | `Music/Piano Drop` |
+
+### From the terminal
 
 ```bash
 open -a "Piano Drop" recording.m4a
@@ -84,6 +116,9 @@ Good to know:
 
 - **Solo piano only.** Other instruments, vocals or drums give wrong notes, from a file and from a live input alike.
 - **The notes keep the timing you played.** They are not aligned to a beat grid, and both hands share one track.
+- **Key and chords are estimates.** They work best when chords are played clearly. Single notes, fast runs and changes of key can be read differently from how you meant them.
+- **Tempo and bars are estimates too.** They fit best when the playing keeps a steady beat. Free playing often needs the tempo or the first beat set by hand, and a fast 3/4 can be read as 4/4.
+- **The lead sheet is a simplified score.** Rhythms are rounded to eighth notes, the hands are split at middle C, and chords that last only one beat are left out.
 - **The very lowest and highest keys can be missed** (see [Accuracy](#accuracy)).
 
 ## How it works
@@ -91,8 +126,11 @@ Good to know:
 1. macOS decodes the recording with its own `afconvert` to 44.1 kHz.
 2. [`app/convert.py`](app/convert.py) runs Transkun on it with PyTorch, in overlapping 16 second pieces. Transkun scores note intervals with a transformer and a semi-Markov model, described in *Scoring intervals using non-hierarchical transformer for automatic piano transcription* (Yan and Duan, ISMIR 2024).
 3. The notes and pedal events are written as a standard MIDI file.
+4. [`app/Music.swift`](app/Music.swift) reads it back. The key comes from comparing how long each pitch sounds with the Krumhansl-Kessler key profiles, the chords from the most likely sequence of 14 chord types (Viterbi).
 
-The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) starts the converter, reads its progress and draws the waveform, pitches and falling notes. [`app/LiveRecorder.swift`](app/LiveRecorder.swift) lists the audio inputs, records the chosen one to a WAV file and measures the pitches for the live view. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
+5. [`app/Meter.swift`](app/Meter.swift) finds the beat: it follows the note onsets with a tempo between 45 and 180 beats per minute and places the bar lines where chords change and bass notes fall. [`app/LeadSheet.swift`](app/LeadSheet.swift) sets the notes in bars and draws the PDF itself, without a notation library.
+
+The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
 
 The Transkun code in [`transkun/`](transkun) is unchanged from the original. Its own README is in [`docs/transkun.md`](docs/transkun.md).
 
@@ -104,7 +142,7 @@ The pictures in this README are drawn by the app:
 
 ## Privacy
 
-The app makes no network connections. Your recordings and MIDI files stay where they are. Live recordings are only saved in `Music/Piano Drop` on your Mac, and audio inputs are only used while **Recording** is shown. Only `app/build.sh` downloads something: Python from the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) project and the packages from PyPI.
+The app makes no network connections. Your recordings and MIDI files stay where they are. Live recordings are only saved in the folder you choose on your Mac, and audio inputs and apps are only used while **Listening** or **Recording** is shown. Listening saves nothing. The library is a list of file locations in `~/Library/Application Support/Piano Drop`. Only `app/build.sh` downloads something: Python from the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) project and the packages from PyPI.
 
 ## Accuracy
 
@@ -119,10 +157,11 @@ The second test is easier than a real performance, because it has no room sound 
 
 ## Uninstall
 
-Delete `Piano Drop.app`. macOS keeps the window position in one small file, which you can remove too:
+Delete `Piano Drop.app`. The settings and the library list are small files, which you can remove too. Your recordings and MIDI files stay:
 
 ```bash
 defaults delete io.github.deisterpixel.piano-drop
+rm -r ~/Library/Application\ Support/Piano\ Drop
 ```
 
 To remove the build files, delete the `piano-drop` folder.
