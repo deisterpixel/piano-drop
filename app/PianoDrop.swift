@@ -6,8 +6,13 @@ struct Job: Identifiable {
         case waiting, running(Double), failed(String)
     }
     var id = UUID()
-    let audio: URL
+    /// The chosen file, then the app's own copy of it.
+    var audio: URL
     var live = false
+    /// The file still has to be copied into the library.
+    var foreign = false
+    /// Converting a piece from the library once more is always free.
+    var again = false
     /// A new live recording is cut to the music; everything else is left alone.
     var fresh = false
     var state: State = .waiting
@@ -16,6 +21,8 @@ struct Job: Identifiable {
 @MainActor
 final class Converter: ObservableObject {
     static let shared = Converter()
+    /// Runs convert.py and listen.py, see converter.c.
+    nonisolated static let program = Bundle.main.bundleURL.appending(path: "Contents/MacOS/PianoDropConverter")
     @Published var jobs: [Job] = []
     /// The job shown in the middle of the window while no piece is open.
     @Published var featured: UUID?
@@ -24,8 +31,23 @@ final class Converter: ObservableObject {
     private var buffer = Data()
     private var result: (midi: URL, from: Double, to: Double)?
 
-    func add(_ urls: [URL], live: Bool = false, fresh: Bool = false) {
-        let new = urls.filter(\.isFileURL).map { Job(audio: $0, live: live, fresh: fresh) }
+    /// Converts files the user chose or dropped. What the free conversions don't cover waits for the purchase.
+    func add(_ urls: [URL]) {
+        let files = urls.filter(\.isFileURL)
+        let open = jobs.filter { if case .failed = $0.state { false } else { !$0.again } }.count
+        let count = Store.shared.unlocked ? files.count : min(files.count, max(Store.shared.left - open, 0))
+        // Files from the open panel can only be read after this.
+        for file in files { _ = file.startAccessingSecurityScopedResource() }
+        queue(files.prefix(count).map { Job(audio: $0, foreign: true) })
+        if count < files.count { Store.shared.offer(for: Array(files.dropFirst(count))) }
+    }
+
+    /// Converts a recording the app has just made.
+    func add(recording url: URL) { queue([Job(audio: url, live: true, fresh: true)]) }
+
+    func convertAgain(_ piece: Piece) { queue([Job(audio: piece.audioURL, live: piece.live, again: true)]) }
+
+    private func queue(_ new: [Job]) {
         guard !new.isEmpty else { return }
         jobs.removeAll { if case .failed = $0.state { true } else { false } }
         jobs += new
@@ -38,14 +60,23 @@ final class Converter: ObservableObject {
         if featured == id { featured = nil }
     }
 
-    func stop() { process?.terminate() }
+    /// Ends the conversion when the app quits. The copy of an imported file would only take up space.
+    func stop() {
+        process?.terminate()
+        if let job = jobs.first(where: { $0.id == current }), case .running = job.state { discard(job) }
+    }
+
+    private func discard(_ job: Job) {
+        guard !job.live, !job.foreign, !job.again else { return }
+        try? FileManager.default.removeItem(at: job.audio)
+    }
 
     private func set(_ id: UUID?, _ state: Job.State) {
         if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].state = state }
     }
 
     private func startNext() {
-        guard process == nil, let job = jobs.first(where: {
+        guard current == nil, let job = jobs.first(where: {
             if case .waiting = $0.state { true } else { false }
         }) else { return }
         current = job.id
@@ -54,17 +85,41 @@ final class Converter: ObservableObject {
         featured = job.id
         set(job.id, .running(0))
 
-        let resources = Bundle.main.resourceURL!
+        guard job.foreign else { return convert(job) }
+        Task {
+            let source = job.audio
+            let copy = await Task.detached { Result { try Library.takeIn(source) } }.value
+            source.stopAccessingSecurityScopedResource()
+            switch copy {
+            case .success(let url):
+                guard let i = jobs.firstIndex(where: { $0.id == job.id }) else { return }
+                jobs[i].audio = url
+                jobs[i].foreign = false
+                convert(jobs[i])
+            case .failure(let error):
+                set(job.id, .failed(error.localizedDescription))
+                next()
+            }
+        }
+    }
+
+    private func next() {
+        process = nil
+        current = nil
+        startNext()
+    }
+
+    private func convert(_ job: Job) {
         let p = Process()
-        p.executableURL = resources.appending(path: "python/bin/python3")
-        p.arguments = ["-I", "-B", resources.appending(path: "app/convert.py").path] + Prefs.converterOptions + ["--", job.audio.path]
+        p.executableURL = Self.program
+        p.arguments = ["convert.py"] + Prefs.converterOptions + ["--", job.audio.path]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch {
             set(job.id, .failed(error.localizedDescription))
-            startNext()
-            return
+            discard(job)
+            return next()
         }
         process = p
         // Read to the end off the main thread, then report the exit.
@@ -94,12 +149,11 @@ final class Converter: ObservableObject {
 
     private func finished() {
         guard let result, let job = jobs.first(where: { $0.id == current }) else {
-            if let job = jobs.first(where: { $0.id == current }), case .running = job.state {
-                set(current, .failed("The conversion stopped unexpectedly."))
+            if let job = jobs.first(where: { $0.id == current }) {
+                if case .running = job.state { set(current, .failed("The conversion stopped unexpectedly.")) }
+                discard(job)
             }
-            process = nil
-            startNext()
-            return
+            return next()
         }
         let trim = Prefs.on(Prefs.trim), markers = Prefs.on(Prefs.markers)
         Task {
@@ -107,13 +161,13 @@ final class Converter: ObservableObject {
                 let piece = try await Library.finish(audio: job.audio, midi: result.midi, live: job.live, cutting: job.fresh && trim,
                                                      from: result.from, to: result.to, markers: markers)
                 Library.shared.add(piece)
+                if !job.again { Store.shared.count() }
                 dismiss(job.id)
                 // Show it, unless more is coming or another piece was opened in the meantime.
                 let more = jobs.contains { if case .waiting = $0.state { true } else { false } }
                 if !more, Library.shared.open == nil, !LiveRecorder.shared.live { Library.shared.select(piece) }
             } catch { set(job.id, .failed(error.localizedDescription)) }
-            process = nil
-            startNext()
+            next()
         }
     }
 
@@ -205,7 +259,7 @@ struct StatusBar: View {
                     }
                     .buttonStyle(PillButton(filled: false)).keyboardShortcut(.space, modifiers: []).help("Space bar")
                     Button("Stop & Convert") {
-                        if let url = recorder.stop() { Converter.shared.add([url], live: true, fresh: true) }
+                        if let url = recorder.stop() { Converter.shared.add(recording: url) }
                     }
                     .buttonStyle(PillButton())
                     .keyboardShortcut(.return, modifiers: [])
@@ -233,6 +287,8 @@ struct StatusBar: View {
                     // Drag the finished MIDI file straight into Logic or the Finder.
                     .onDrag { NSItemProvider(contentsOf: open.piece.midiURL) ?? NSItemProvider() }
                     .help("Drag this into your music software to use the MIDI file")
+                Button { exportFile(open.piece.midiURL) } label: { Image(systemName: "square.and.arrow.down") }.buttonStyle(IconButton())
+                    .help("Save the MIDI file…").accessibilityLabel("Save the MIDI file")
                 buttons
                 Menu { PieceActions(piece: open.piece) } label: { Image(systemName: "ellipsis") }
                     .menuStyle(.button).buttonStyle(IconButton()).menuIndicator(.hidden).fixedSize()
@@ -360,6 +416,7 @@ struct ContentView: View {
     @ObservedObject var converter = Converter.shared
     @ObservedObject var recorder = LiveRecorder.shared
     @ObservedObject var library = Library.shared
+    @ObservedObject var store = Store.shared
     @State private var targeted = false
     @State private var choosing = false
     @State private var sidebar = false
@@ -396,6 +453,7 @@ struct ContentView: View {
         } isTargeted: { targeted = $0 }
         .modifier(PieceQuestions())
         .sheet(isPresented: $library.exporting) { LeadSheetExport() }
+        .sheet(isPresented: $store.offering, onDismiss: { store.answered() }) { Offer() }
         .onChange(of: library.open?.piece.id) { enlarged = nil }
         .onChange(of: recorder.live) { enlarged = nil }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.audio], allowsMultipleSelection: true) {
@@ -471,7 +529,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Runs before files dropped on the app icon arrive, which need both.
     func applicationWillFinishLaunching(_ notification: Notification) {
         Prefs.register()
-        if !CommandLine.arguments.contains("--readme-art") { Library.shared.load() }
+        guard !CommandLine.arguments.contains("--readme-art") else { return }
+        Library.shared.load()
+        Store.shared.start()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -497,6 +557,11 @@ struct PianoDropApp: App {
         Window("Piano Drop", id: "main") { ContentView() }
             .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 1180, height: 760)
+            .commands {
+                CommandGroup(replacing: .help) { AcknowledgementsButton() }
+            }
+        Window("Acknowledgements", id: "licenses") { Acknowledgements() }
+            .defaultSize(width: 640, height: 560)
         Settings { SettingsView() }
     }
 }

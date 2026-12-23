@@ -218,7 +218,7 @@ final class LiveMeter: @unchecked Sendable {
 }
 
 /// Listens to the chosen source and shows what it hears. When recording, it also writes a WAV file
-/// to Music/Piano Drop; stopping hands that to the converter, which puts the MIDI file next to it.
+/// into the library folder; stopping hands that to the converter, which puts the MIDI file next to it.
 @MainActor
 final class LiveRecorder: ObservableObject {
     static let shared = LiveRecorder()
@@ -334,6 +334,7 @@ final class LiveRecorder: ObservableObject {
 
     /// Records the chosen source. While listening it goes on from there.
     func record() {
+        guard Store.shared.unlocked || Store.shared.left > 0 else { Store.shared.offer(); return }
         guard listening, let writer else { return begin(recording: true) }
         do {
             url = try Self.open(writer)

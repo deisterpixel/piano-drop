@@ -15,10 +15,10 @@ final class Listener: @unchecked Sendable {
     struct State { let midi: MidiFile, until: Double, looks: Int, failed: Bool }
     var state: State { lock.lock(); defer { lock.unlock() }; return State(midi: midi, until: until, looks: looks, failed: failed) }
 
-    init(rate: Double, resources: URL = Bundle.main.resourceURL!) {
+    init(rate: Double) {
         let p = Process(), sound = Pipe(), out = Pipe()
-        p.executableURL = resources.appending(path: "python/bin/python3")
-        p.arguments = ["-I", "-B", resources.appending(path: "app/listen.py").path, String(Int(rate))]
+        p.executableURL = Converter.program
+        p.arguments = ["listen.py", String(Int(rate))]
         p.standardInput = sound
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice

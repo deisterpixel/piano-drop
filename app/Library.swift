@@ -87,10 +87,9 @@ final class Library: ObservableObject {
     @Published var deleting: Piece?
     /// Whether the lead sheet of the open piece is being exported.
     @Published var exporting = false
-    private var ignored = Set<String>()
     private var selected: UUID?
 
-    private struct Stored: Codable { var pieces: [Piece]; var ignored: Set<String> }
+    private struct Stored: Codable { var pieces: [Piece] }
     /// `-libraryFile PATH` on the command line keeps test runs away from the real library.
     private static let file = UserDefaults.standard.string(forKey: "libraryFile").map { URL(filePath: $0) } ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appending(path: "Piano Drop/library.json")
@@ -99,7 +98,6 @@ final class Library: ObservableObject {
     func load() {
         if let data = try? Data(contentsOf: Self.file), let stored = try? JSONDecoder().decode(Stored.self, from: data) {
             pieces = stored.pieces
-            ignored = stored.ignored
         }
         scan()
     }
@@ -107,7 +105,7 @@ final class Library: ObservableObject {
     private func save() {
         do {
             try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(Stored(pieces: pieces, ignored: ignored)).write(to: Self.file, options: .atomic)
+            try JSONEncoder().encode(Stored(pieces: pieces)).write(to: Self.file, options: .atomic)
         } catch { problem = "The library could not be saved: \(error.localizedDescription)" }
     }
 
@@ -117,7 +115,7 @@ final class Library: ObservableObject {
     }
 
     func scan() {
-        let folder = Prefs.folder, known = Set(pieces.map(\.midi)).union(ignored)
+        let folder = Prefs.folder, known = Set(pieces.map(\.midi))
         Task {
             let found = await Task.detached { Self.findPieces(in: folder, except: known) }.value
             let new = found.filter { piece in !pieces.contains { $0.midi == piece.midi } }
@@ -135,7 +133,7 @@ final class Library: ObservableObject {
                     && $0.deletingPathExtension().lastPathComponent == midi.deletingPathExtension().lastPathComponent
             }), let sound = try? AVAudioFile(forReading: audio) else { return nil }
             let date = (try? midi.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .now
-            return try? makePiece(audio: audio, midi: midi, live: true, date: date, offset: 0,
+            return try? makePiece(audio: audio, midi: midi, live: audio.lastPathComponent.hasPrefix("Live Recording"), date: date, offset: 0,
                                   duration: Double(sound.length) / sound.processingFormat.sampleRate)
         }
     }
@@ -179,25 +177,30 @@ final class Library: ObservableObject {
         _ = try FileManager.default.replaceItemAt(url, withItemAt: copy)
     }
 
+    /// Copies a file into the app's folder, under a name that is free for the recording and its MIDI file.
+    nonisolated static func takeIn(_ url: URL) throws -> URL {
+        let manager = FileManager.default, folder = Prefs.folder
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let taken = Set(try manager.contentsOfDirectory(atPath: folder.path).map { ($0 as NSString).deletingPathExtension.lowercased() })
+        let stem = url.deletingPathExtension().lastPathComponent
+        var name = stem, n = 2
+        while taken.contains(name.lowercased()) { name = "\(stem) \(n)"; n += 1 }
+        let copy = folder.appending(path: url.pathExtension.isEmpty ? name : "\(name).\(url.pathExtension)")
+        try manager.copyItem(at: url, to: copy)
+        return copy
+    }
+
     func add(_ piece: Piece) {
         pieces.append(piece)
         save()
     }
 
-    /// Takes a piece off the list. Its files stay where they are.
-    func remove(_ piece: Piece) {
-        pieces.removeAll { $0.id == piece.id }
-        ignored.insert(piece.midi)
-        save()
-        if selected == piece.id { close() }
-    }
-
-    /// Whether the recording belongs to this piece alone. Imported recordings belong to the user.
+    /// Whether the app's copy of the recording belongs to this piece alone.
     func ownsRecording(_ piece: Piece) -> Bool {
-        piece.live && FileManager.default.fileExists(atPath: piece.audio) && !pieces.contains { $0.id != piece.id && $0.audio == piece.audio }
+        piece.audioURL.deletingLastPathComponent().path == Prefs.folder.path && FileManager.default.fileExists(atPath: piece.audio) && !pieces.contains { $0.id != piece.id && $0.audio == piece.audio }
     }
 
-    /// Renames the MIDI file, and the recording as well if the app made it.
+    /// Renames the MIDI file, and the recording unless another piece uses it too.
     func rename(_ piece: Piece, to text: String) {
         let name = String(text.trimmingCharacters(in: .whitespacesAndNewlines).map { "/:".contains($0) ? "-" : $0 }.drop { $0 == "." })
         guard !name.isEmpty, name != piece.name, let index = pieces.firstIndex(where: { $0.id == piece.id }) else { return }
@@ -224,7 +227,7 @@ final class Library: ObservableObject {
         save()
     }
 
-    /// Moves the MIDI file to the Trash, and the recording as well if the app made it.
+    /// Moves the MIDI file to the Trash, and the recording unless another piece uses it too.
     func delete(_ piece: Piece) {
         let files = [piece.midiURL] + (ownsRecording(piece) ? [piece.audioURL] : [])
         if selected == piece.id { close() }

@@ -56,19 +56,13 @@ private func audioValue<T>(_ object: AudioObjectID, _ selector: AudioObjectPrope
 enum AudioProcesses {
     struct Entry { let object: AudioObjectID; let playing: Bool }
 
-    private typealias ResponsibleFn = @convention(c) (pid_t) -> pid_t
-    private static let responsible: ResponsibleFn? = {
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
-        return unsafeBitCast(symbol, to: ResponsibleFn.self)
-    }()
-
     static func byApp(_ apps: [NSRunningApplication]) -> [String: [Entry]] {
         var byPid: [pid_t: String] = [:]
         for app in apps { byPid[app.processIdentifier] = app.bundleIdentifier }
         var result: [String: [Entry]] = [:]
         for object in objects() {
             let pid: pid_t = audioValue(object, kAudioProcessPropertyPID, -1)
-            guard pid > 0, let owner = owner(of: pid, byPid: byPid, apps: apps) else { continue }
+            guard pid > 0, let owner = owner(of: pid, bundle: bundleID(object), byPid: byPid, apps: apps) else { continue }
             let playing: UInt32 = audioValue(object, kAudioProcessPropertyIsRunningOutput, 0)
             result[owner, default: []].append(Entry(object: object, playing: playing != 0))
         }
@@ -84,14 +78,27 @@ enum AudioProcesses {
         return Array(list.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
-    private static func owner(of pid: pid_t, byPid: [pid_t: String], apps: [NSRunningApplication]) -> String? {
+    private static func bundleID(_ object: AudioObjectID) -> String {
+        var address = globalAddress(kAudioProcessPropertyBundleID), size = UInt32(MemoryLayout<CFString?>.size)
+        var value: Unmanaged<CFString>?
+        guard withUnsafeMutablePointer(to: &value, { AudioObjectGetPropertyData(object, &address, 0, nil, &size, $0) }) == noErr else { return "" }
+        return value?.takeRetainedValue() as String? ?? ""
+    }
+
+    /// Helpers either lie inside the app, or are named after it, or are the system's web engine.
+    private static func owner(of pid: pid_t, bundle: String, byPid: [pid_t: String], apps: [NSRunningApplication]) -> String? {
         if let id = byPid[pid] { return id }
         var buffer = [CChar](repeating: 0, count: 4096)
         if proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 {
             let path = String(cString: buffer)
             if let app = apps.first(where: { $0.bundleURL.map { path.hasPrefix($0.path + "/") } ?? false }) { return app.bundleIdentifier }
         }
-        return responsible.flatMap { byPid[$0(pid)] }
+        let named = apps.compactMap(\.bundleIdentifier).filter { bundle.hasPrefix($0 + ".") }
+        if let id = named.max(by: { $0.count < $1.count }) { return id }
+        // Web pages in Safari play through WebKit, which belongs to the system. Other apps with web
+        // views share it, and macOS has no public way to tell them apart.
+        let safari = "com.apple.Safari"
+        return bundle.hasPrefix("com.apple.WebKit.") && apps.contains { $0.bundleIdentifier == safari } ? safari : nil
     }
 }
 

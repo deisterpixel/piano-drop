@@ -248,7 +248,7 @@ struct LeadSheetExport: View {
                 HStack(spacing: 10) {
                     Spacer()
                     Button("Cancel") { dismiss() }.buttonStyle(PillButton(filled: false)).keyboardShortcut(.cancelAction)
-                    Button("Save PDF…") { save(data, o.title, near: open.piece.midiURL) }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction)
+                    Button("Save PDF…") { save(data, o.title) }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction)
                 }
             }
             .padding(22).frame(width: 340)
@@ -256,11 +256,10 @@ struct LeadSheetExport: View {
         }
     }
 
-    private func save(_ data: Data, _ title: String, near midi: URL) {
+    private func save(_ data: Data, _ title: String) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.nameFieldStringValue = (title.isEmpty ? "Lead Sheet" : title.replacingOccurrences(of: "/", with: "-")) + ".pdf"
-        panel.directoryURL = midi.deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try data.write(to: url, options: .atomic); dismiss() }
         catch { library.problem = "The lead sheet could not be saved: \(error.localizedDescription)"; dismiss() }

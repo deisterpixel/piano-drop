@@ -11,16 +11,16 @@ input; <until> is how much had been heard. The final MIDI file is made by conver
 """
 import sys
 import threading
-from math import gcd
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import numpy as np
 import torch
-from scipy.signal import resample_poly
 
 from convert import DEVICE, load_model, say
+
+from torchaudio.functional import resample
 
 WINDOW = 8.0  # seconds converted at a time
 SETTLED = 2.0  # notes at the start of the window lack what came before, so older ones stay
@@ -29,9 +29,8 @@ PAUSE = 0.4  # seconds of new sound before the next look
 
 def look(model, samples, rate, first):
     """Notes in samples (the window) that starts `first` seconds into the recording."""
-    common = gcd(rate, model.fs)
     if rate != model.fs:
-        samples = resample_poly(samples, model.fs // common, rate // common).astype(np.float32)
+        samples = resample(torch.from_numpy(samples.copy()), rate, model.fs).numpy()
     # The model was trained on segments of this length and misses notes in shorter ones.
     segment = model.segmentSizeInSecond
     whole = np.zeros(int(segment * model.fs), np.float32)

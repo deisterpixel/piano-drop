@@ -43,10 +43,10 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 - **Arrangement:** click **Arrangement** to see every bar with its chords, large enough to read at the piano, four bars to a line. The bar that is playing is marked, and a click on a bar plays from there. The keyboard and the chord list stay below.
 - **Lead sheet as a PDF:** click **Lead Sheet** to save the piece on paper: both hands in notation, the melody on one staff, or only bars and chords to play along. Chord names stand above the bars, with a small keyboard diagram for each chord if you like.
 - **Tempo and bars:** the app estimates the tempo, 3/4 or 4/4 time and where the bars start. **Tempo & Bars** lets you correct all three, and the piece remembers it.
-- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Right-click a piece to rename it, show it in the Finder or delete it.
+- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Right-click a piece to rename it, save its files, show it in the Finder or delete it.
 - **No silence:** silence before the first and after the last note is removed. You can turn this off.
 - **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model, with the key and chords as markers for your music software.
-- **The MIDI file lands next to the recording,** with the same name. An existing file is never overwritten; the new one gets a number instead.
+- **The app keeps its own copies** of recordings and MIDI files, your files are never changed. Save the MIDI file wherever you like, or drag it straight into your music software.
 - **Runs on your Mac:** on the graphics chip when it can, otherwise on the processor. Nothing is uploaded.
 - **Every format macOS can read:** WAV, MP3, M4A, AIFF, FLAC and more.
 
@@ -65,7 +65,7 @@ cd piano-drop
 app/build.sh
 ```
 
-This creates `build/Piano Drop.app`, about 900 MB with its own Python and the model inside. Move it to your Applications folder.
+This creates `build/Piano Drop.app`, about 700 MB with its own Python and the model inside. Move it to your Applications folder.
 
 The app is signed ad hoc and not notarized by Apple, so it only opens on the Mac that built it without a warning.
 
@@ -89,7 +89,7 @@ The piece opens when it is done. Press the space bar to play it, click the chord
 4. Click **Pause** or press the space bar for a break. The break is left out of the recording.
 5. Click **Stop & Convert**, or the trash button to throw the take away.
 
-The recording is saved as a WAV file in `Music/Piano Drop`, and the MIDI file is written next to it. The notes are made after you stop, from the whole take, so they are as accurate as with a file. For a 3 minute take this takes about 15 to 30 seconds.
+The recording and its MIDI file are kept in the library. The notes are made after you stop, from the whole take, so they are as accurate as with a file. For a 3 minute take this takes about 15 to 30 seconds.
 
 An app you record keeps playing on your speakers. Only record what you are allowed to copy.
 
@@ -104,7 +104,6 @@ Click the gear or press ⌘, to choose:
 | Write key and chords into the MIDI file | On |
 | Ignore very soft notes, below a velocity you choose | Off |
 | Note names: English (B, B♭) or German (H, B) | English |
-| Folder for live recordings | `Music/Piano Drop` |
 
 ### From the terminal
 
@@ -142,7 +141,7 @@ The pictures in this README are drawn by the app:
 
 ## Privacy
 
-The app makes no network connections. Your recordings and MIDI files stay where they are. Live recordings are only saved in the folder you choose on your Mac, and audio inputs and apps are only used while **Listening** or **Recording** is shown. Listening saves nothing. The library is a list of file locations in `~/Library/Application Support/Piano Drop`. Only `app/build.sh` downloads something: Python from the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) project and the packages from PyPI.
+Your music never leaves your Mac. Only the App Store is asked, by macOS itself, whether you have made the purchase. Your recordings and MIDI files are only kept inside the app’s own folder on your Mac, and audio inputs and apps are only used while **Listening** or **Recording** is shown. Listening saves nothing. Only `app/build.sh` downloads something: Python from the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) project and the packages from PyPI.
 
 ## Accuracy
 
@@ -157,17 +156,16 @@ The second test is easier than a real performance, because it has no room sound 
 
 ## Uninstall
 
-Delete `Piano Drop.app`. The settings and the library list are small files, which you can remove too. Your recordings and MIDI files stay:
+Save the pieces you want to keep, then delete `Piano Drop.app`. This also removes the library with all recordings and MIDI files, and the settings:
 
 ```bash
-defaults delete io.github.deisterpixel.piano-drop
-rm -r ~/Library/Application\ Support/Piano\ Drop
+rm -r ~/Library/Containers/io.github.deisterpixel.piano-drop
 ```
 
 To remove the build files, delete the `piano-drop` folder.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Transkun and its trained model are by Yujia Yan.
+MIT, see [LICENSE](LICENSE). The licenses of everything inside the app are under **Help › Acknowledgements**. Transkun and its trained model are by Yujia Yan.
 
 Apple, Mac, macOS, Apple Silicon, Logic Pro and GarageBand are trademarks of Apple Inc. Piano Drop is not affiliated with Apple.

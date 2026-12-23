@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 func clock(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
 
@@ -230,7 +231,6 @@ struct ChordSheet: View {
 struct Sidebar: View {
     @ObservedObject var library = Library.shared
     @AppStorage(Prefs.german) private var german = false
-    @AppStorage(Prefs.folderPath) private var folderPath = ""
     static let width = 270.0
 
     var body: some View {
@@ -246,8 +246,6 @@ struct Sidebar: View {
                 Text("Pieces you convert or record show up here.").font(.system(size: 13)).foregroundStyle(Palette.muted).padding(.horizontal, 4)
             }
             ScrollView { LazyVStack(spacing: 4) { ForEach(pieces) { row($0) } } }
-            Text("Live recordings are in \(friendlyPath(Prefs.folder)).")
-                .font(.system(size: 12)).foregroundStyle(Palette.muted).padding(.horizontal, 4)
         }
         .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 16)
         .frame(width: Self.width)
@@ -291,6 +289,9 @@ struct PieceActions: View {
     var body: some View {
         Group {
             Button { Library.shared.renaming = piece } label: { Label("Rename…", systemImage: "pencil") }
+            Button { exportFile(piece.midiURL) } label: { Label("Save MIDI File…", systemImage: "square.and.arrow.down") }
+            Button { exportFile(piece.audioURL) } label: { Label("Save Recording…", systemImage: "waveform") }
+                .disabled(!FileManager.default.fileExists(atPath: piece.audio))
             Button { NSWorkspace.shared.activateFileViewerSelecting([piece.midiURL]) } label: { Label("Show in Finder", systemImage: "folder") }
             if Library.shared.open?.piece.id == piece.id {
                 Button { Library.shared.exporting = true } label: { Label("Export Lead Sheet…", systemImage: "square.and.arrow.up") }
@@ -300,10 +301,9 @@ struct PieceActions: View {
                     Label { Text("Open MIDI in \(app.deletingPathExtension().lastPathComponent)") } icon: { Image(nsImage: icon(app)) }
                 }
             }
-            Button { Converter.shared.add([piece.audioURL], live: piece.live) } label: { Label("Convert Again", systemImage: "arrow.clockwise") }
+            Button { Converter.shared.convertAgain(piece) } label: { Label("Convert Again", systemImage: "arrow.clockwise") }
                 .disabled(!FileManager.default.fileExists(atPath: piece.audio))
             Divider()
-            Button { Library.shared.remove(piece) } label: { Label("Remove from Library", systemImage: "minus.circle") }
             Button(role: .destructive) { Library.shared.deleting = piece } label: { Label("Delete…", systemImage: "trash") }
         }
         .labelStyle(.titleAndIcon)
@@ -314,6 +314,16 @@ struct PieceActions: View {
         image.size = NSSize(width: 16, height: 16)
         return image
     }
+}
+
+/// Asks where to save a copy of one of the library's files.
+@MainActor func exportFile(_ file: URL) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = file.lastPathComponent
+    if let type = UTType(filenameExtension: file.pathExtension) { panel.allowedContentTypes = [type] }
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do { try Data(contentsOf: file, options: .mappedIfSafe).write(to: url, options: .atomic) }
+    catch { Library.shared.problem = "“\(file.lastPathComponent)” could not be saved: \(error.localizedDescription)" }
 }
 
 /// Asks for a new name, and before deleting.
@@ -329,13 +339,13 @@ struct PieceQuestions: ViewModifier {
                 Button("Rename") { library.rename(piece, to: name) }
                 Button("Cancel", role: .cancel) {}
             } message: { piece in
-                Text(library.ownsRecording(piece) ? "The recording and the MIDI file get this name." : "The MIDI file gets this name. The recording keeps its own.")
+                Text(library.ownsRecording(piece) ? "The recording and the MIDI file get this name." : "The MIDI file gets this name. The recording keeps its own, another piece uses it too.")
             }
             .alert("Delete “\(library.deleting?.name ?? "")”?", isPresented: shown(\.deleting), presenting: library.deleting) { piece in
                 Button("Move to Trash", role: .destructive) { library.delete(piece) }
                 Button("Cancel", role: .cancel) {}
             } message: { piece in
-                Text(library.ownsRecording(piece) ? "The recording and the MIDI file move to the Trash." : "The MIDI file moves to the Trash. The recording stays where it is.")
+                Text(library.ownsRecording(piece) ? "The MIDI file and the app’s copy of the recording move to the Trash. Files you imported stay where they are." : "The MIDI file moves to the Trash. The recording stays, another piece uses it too.")
             }
     }
 

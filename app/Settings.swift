@@ -3,7 +3,7 @@ import SwiftUI
 /// What people can change in the settings window, kept in the app's preferences.
 enum Prefs {
     static let trim = "removeSilence", pedal = "includePedal", markers = "writeMarkers"
-    static let softest = "softestNote", german = "germanNoteNames", folderPath = "recordingsFolder", chords = "showChords"
+    static let softest = "softestNote", german = "germanNoteNames", chords = "showChords"
 
     static func register() {
         UserDefaults.standard.register(defaults: [trim: true, pedal: true, markers: true, softest: 0, german: false, chords: true])
@@ -11,14 +11,8 @@ enum Prefs {
 
     static func on(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }
 
-    static var standardFolder: URL {
-        FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appending(path: "Piano Drop")
-    }
-
-    static var folder: URL {
-        guard let path = UserDefaults.standard.string(forKey: folderPath), !path.isEmpty else { return standardFolder }
-        return URL(filePath: path)
-    }
+    /// Where the app keeps all recordings and MIDI files. In the sandbox this is inside its container.
+    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "Piano Drop/Pieces")
 
     /// The arguments for convert.py.
     static var converterOptions: [String] {
@@ -27,28 +21,20 @@ enum Prefs {
     }
 }
 
-/// "Music › Piano Drop" for a folder in the home directory.
-func friendlyPath(_ url: URL) -> String {
-    let home = FileManager.default.homeDirectoryForCurrentUser.path + "/"
-    let path = url.path.hasPrefix(home) ? String(url.path.dropFirst(home.count)) : String(url.path.drop { $0 == "/" })
-    return path.replacingOccurrences(of: "/", with: " › ")
-}
-
 struct SettingsView: View {
     @AppStorage(Prefs.trim) private var trim = true
     @AppStorage(Prefs.pedal) private var pedal = true
     @AppStorage(Prefs.markers) private var markers = true
     @AppStorage(Prefs.softest) private var softest = 0
     @AppStorage(Prefs.german) private var german = false
-    @AppStorage(Prefs.folderPath) private var folderPath = ""
-    @State private var choosing = false
+    @ObservedObject private var store = Store.shared
 
     var body: some View {
         Form {
             Section {
                 Toggle(isOn: $trim) {
                     Text("Remove silence at the start and end")
-                    Text("The MIDI file starts with the first note. Live recordings are cut to the same length, files you import stay as they are.")
+                    Text("The MIDI file starts with the first note. Live recordings are cut to the same length, imported ones stay as they are.")
                 }
                 Toggle(isOn: $pedal) {
                     Text("Include the sustain pedal")
@@ -75,14 +61,20 @@ struct SettingsView: View {
                     Text("German (H, B)").tag(true)
                 }
             }
-            Section("Live recordings") {
-                LabeledContent("Save in") {
-                    Text(friendlyPath(folderPath.isEmpty ? Prefs.standardFolder : URL(filePath: folderPath)))
-                        .lineLimit(1).truncationMode(.middle)
-                    Button("Choose…") { choosing = true }
+            Section("Library") {
+                LabeledContent {
+                    Button("Show in Finder") {
+                        try? FileManager.default.createDirectory(at: Prefs.folder, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(Prefs.folder)
+                    }
+                } label: {
+                    Text("Recordings and MIDI files")
+                    Text("The app keeps its own copies. Your original files are never changed.")
                 }
-                if !folderPath.isEmpty {
-                    Button("Use Music › Piano Drop Again") { folderPath = "" }
+            }
+            Section("Piano Drop Unlimited") {
+                LabeledContent(store.unlocked ? "Unlocked. Thank you!" : store.allowance) {
+                    if !store.unlocked { Button("Unlock…") { store.offering = true; NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil) } }
                 }
             }
         }
@@ -92,8 +84,5 @@ struct SettingsView: View {
         .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(.dark)
         .tint(Palette.accent)
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) {
-            if case .success(let url) = $0 { folderPath = url.path; Library.shared.scan() }
-        }
     }
 }

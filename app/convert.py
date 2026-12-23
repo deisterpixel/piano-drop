@@ -17,9 +17,11 @@ Known reasons: unreadable, empty, no-notes, not-writable. Others are plain text.
 import argparse
 import math
 import os
+import struct
 import subprocess
 import sys
 import tempfile
+import types
 import warnings
 from pathlib import Path
 
@@ -27,9 +29,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 warnings.filterwarnings("ignore")
 
+# Transkun imports mir_eval to measure its accuracy, which the app never does. Without it
+# SciPy and its Fortran libraries can stay out of the app.
+sys.modules.setdefault("mir_eval", types.ModuleType("mir_eval"))
+
 import moduleconf
+import numpy as np
 import torch
-from scipy.io import wavfile
 
 from transkun.Data import writeMidi
 
@@ -50,6 +56,20 @@ def load_model():
     return model.to(DEVICE).eval()
 
 
+def read_wav(path):
+    """The samples of a 32-bit float WAV file as written by afconvert, one column per channel."""
+    data, at, channels = Path(path).read_bytes(), 12, 1
+    while at + 8 <= len(data):
+        name, size = struct.unpack_from("<4sI", data, at)
+        if name == b"fmt ":
+            channels = struct.unpack_from("<H", data, at + 10)[0]
+        elif name == b"data":
+            samples = np.frombuffer(data[at + 8:at + 8 + size], "<f4")
+            return samples[:len(samples) // channels * channels].reshape(-1, channels)
+        at += 8 + size + size % 2
+    raise ValueError("unreadable")
+
+
 def read_audio(path, rate):
     """Decode with macOS' own afconvert to float samples at the model's rate."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -59,11 +79,9 @@ def read_audio(path, rate):
             capture_output=True, text=True)
         if run.returncode != 0:
             raise ValueError("unreadable")
-        _, samples = wavfile.read(wav)
+        samples = read_wav(wav)
     if len(samples) == 0:
         raise ValueError("empty")
-    if samples.ndim == 1:
-        samples = samples[:, None]
     return torch.from_numpy(samples.copy())
 
 
