@@ -50,6 +50,17 @@ cp LICENSE "$RES/"
 cp app/Info.plist "$APP/Contents/"
 [ -z "${BUNDLE_ID:-}" ] || plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
 ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")
+# What Xcode would note down, so that Apple can see the tools used.
+XCODE=$(xcodebuild -version | awk '/^Xcode/ {split($2, v, "."); printf "%02d%d%d", v[1], v[2], v[3]}')
+note() { plutil -insert "$1" -string "$2" "$APP/Contents/Info.plist"; }
+note DTXcode "$XCODE"
+note DTXcodeBuild "$(xcodebuild -version | awk '/^Build/ {print $3}')"
+note DTPlatformName macosx
+note DTPlatformVersion "$(xcrun --sdk macosx --show-sdk-version)"
+note DTSDKName "macosx$(xcrun --sdk macosx --show-sdk-version)"
+note DTSDKBuild "$(xcrun --sdk macosx --show-sdk-build-version)"
+note BuildMachineOSBuild "$(sw_vers -buildVersion)"
+plutil -insert CFBundleSupportedPlatforms -json '["MacOSX"]' "$APP/Contents/Info.plist"
 [ -z "${PROFILE:-}" ] || cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
 
 ICONS="$(mktemp -d)/AppIcon.iconset"
@@ -71,6 +82,13 @@ find "$RES" "$APP/Contents/Frameworks" -type f \( -name '*.so' -o -name '*.dylib
   xargs -0 -n 20 -P 8 codesign --force --sign "$IDENTITY" $STAMP 2>/dev/null
 codesign --force --sign "$IDENTITY" $STAMP -i "$ID.converter" --entitlements app/converter.entitlements "$APP/Contents/MacOS/PianoDropConverter"
 xattr -cr "$APP"
-codesign --force --sign "$IDENTITY" $STAMP --entitlements app/app.entitlements "$APP"
+ENTITLEMENTS="$(mktemp -d)/app.entitlements"
+cp app/app.entitlements "$ENTITLEMENTS"
+if [ -n "${PROFILE:-}" ]; then   # TestFlight compares these two with the profile
+  TEAM=$(security cms -D -i "$PROFILE" | plutil -extract TeamIdentifier.0 raw -)
+  plutil -insert 'com\.apple\.application-identifier' -string "$TEAM.$ID" "$ENTITLEMENTS"
+  plutil -insert 'com\.apple\.developer\.team-identifier' -string "$TEAM" "$ENTITLEMENTS"
+fi
+codesign --force --sign "$IDENTITY" $STAMP --entitlements "$ENTITLEMENTS" "$APP"
 codesign --verify --deep --strict "$APP"
 echo "$APP"

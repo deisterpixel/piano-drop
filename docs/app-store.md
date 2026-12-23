@@ -7,11 +7,14 @@
 3. Build and package. Raise `CFBundleVersion` in `app/Info.plist` for every upload.
 
 ```bash
-IDENTITY="Apple Distribution: NAME (TEAM)" PROFILE=path/to/profile.provisionprofile app/build.sh
-productbuild --component "build/Piano Drop.app" /Applications --sign "3rd Party Mac Developer Installer: NAME (TEAM)" build/PianoDrop.pkg
+# The certificates are named by their fingerprint, because codesign trips over an umlaut in the name.
+sha() { security find-identity -v | awk -v n="$1" '$0 ~ n {print $2; exit}'; }
+IDENTITY=$(sha "Apple Distribution") PROFILE=path/to/profile.provisionprofile app/build.sh
+productbuild --component "build/Piano Drop.app" /Applications --sign "$(sha "Mac Developer Installer")" --timestamp build/PianoDrop.pkg
 ```
 
 4. Upload `build/PianoDrop.pkg` with Transporter.
 
 To test next to an installed copy: `BUNDLE_ID=local.pianodrop.sandboxtest app/build.sh`.
+An app signed for the App Store only starts after it was installed through TestFlight or the App Store.
 A sandboxed app with the released bundle ID uses its own library and does not see pieces of version 1.3.
