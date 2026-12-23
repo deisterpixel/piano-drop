@@ -141,7 +141,7 @@ The pictures in this README are drawn by the app:
 
 ## Privacy
 
-Your music never leaves your Mac. Only the App Store is asked, by macOS itself, whether you have made the purchase. Your recordings and MIDI files are only kept inside the app’s own folder on your Mac, and audio inputs and apps are only used while **Listening** or **Recording** is shown. Listening saves nothing. Only `app/build.sh` downloads something: Python from the [python-build-standalone](https://github.com/astral-sh/python-build-standalone) project and the packages from PyPI.
+Your music never leaves your Mac. Only the App Store is asked, by macOS itself, whether you have made the purchase. Your recordings and MIDI files are only kept inside the app’s own folder on your Mac, and audio inputs and apps are only used while **Listening** or **Recording** is shown. Listening saves nothing. Only `app/build.sh` downloads something: the source of Python from [python.org](https://www.python.org/), which it builds without encryption, and the packages from PyPI.
 
 ## Accuracy
 

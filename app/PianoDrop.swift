@@ -419,7 +419,8 @@ struct ContentView: View {
     @ObservedObject var store = Store.shared
     @State private var targeted = false
     @State private var choosing = false
-    @State private var sidebar = false
+    /// Kept between launches like the window's size, which includes the library.
+    @AppStorage(Prefs.library) private var sidebar = false
     @AppStorage(Prefs.chords) private var sheet = true
     @State private var enlarged: Chord?
     @State private var arrangement = artArrangement
@@ -438,7 +439,7 @@ struct ContentView: View {
                 .overlay(alignment: .trailing) { if !renderingArt { gear } }
             Rectangle().fill(Palette.divider).frame(height: 1)
             HStack(spacing: 0) {
-                if sidebar { Sidebar() }
+                if sidebar && !renderingArt { Sidebar() }
                 main.padding(16)
             }
         }

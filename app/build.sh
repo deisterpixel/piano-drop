@@ -16,20 +16,19 @@ LIB="$RES/python/lib/python3.10"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$RES/app" "$RES/transkun"
 
-# A relocatable Python inside the app. The download stays in build/python and
+# Our own Python without OpenSSL. It stays in build/python and
 # the Python versions already on this Mac are left alone.
-PYTHON=3.10.21
-SRC="build/python/cpython-$PYTHON-macos-aarch64-none"
-[ -d "$SRC" ] || uv python install --no-bin --install-dir build/python "$PYTHON"
+SRC=$(app/python.sh 3.10.21)
 cp -cR "$SRC/." "$RES/python"
-rm -f "$LIB/EXTERNALLY-MANAGED"
 uv pip install --quiet --python "$RES/python/bin/python3" -r app/requirements.txt
 
+# The folders of this Mac are nobody's business.
+sed -i '' -e "s|$SRC|/python|g" -e "s|$PWD|/build|g" "$LIB/"_sysconfigdata*.py
 # Only what converting needs may go to the App Store: no other programs, no Tcl/Tk, no installer.
 SITE="$LIB/site-packages"
 mv "$RES/python/lib/libpython3.10.dylib" "$APP/Contents/Frameworks/"
-rm -rf "$RES/python/"{bin,include,share,BUILD} "$RES/python/lib/"{pkgconfig,itcl*,tcl*,tk*,thread*,libtcl*}
-rm -rf "$LIB/"{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3,distutils/command,config-*} "$LIB/lib-dynload/"_tkinter*
+rm -rf "$RES/python/"{bin,include,share,BUILD} "$RES/python/lib/"pkgconfig
+rm -rf "$LIB/"{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3,distutils/command,config-*} "$LIB/lib-dynload/"xxlimited*
 rm -rf "$SITE/"{pip,pip-*,setuptools,setuptools-*,_distutils_hack,distutils-precedence.pth,pkg_resources} "$SITE/torch/"{include,share}
 "$SRC/bin/python3" app/licenses.py "$LIB/site-packages" "$LIB/LICENSE.txt" LICENSE > "$RES/Licenses.txt"
 find "$RES/python" \( -name '*.a' -o -name '*.o' \) -delete
