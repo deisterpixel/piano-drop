@@ -9,25 +9,36 @@ struct ArrangementStage: View {
     @ObservedObject var player = Player.shared
     @AppStorage(Prefs.german) private var german = false
     @State private var tuning = false
+    @AppStorage(Prefs.keyHeight) private var keyHeight = KeySize.small
+    @AppStorage(Prefs.handColors) private var byHand = false
 
     private static let columns = 4, rowHeight = 92.0, gap = 10.0, label = 44.0, edge = 14.0
 
     var body: some View {
         let measures = open.meter.measures(open.analysis.chords)
-        VStack(spacing: 0) {
-            header(measures.count)
-            Rectangle().fill(Palette.line).frame(height: 1)
-            grid(measures)
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: !player.playing)) { _ in
-                let now = player.position
-                Canvas { context, size in
-                    var lit: [Int: Color] = [:]
-                    for note in open.midi.notes where note.start <= now && now < max(note.end, note.start + 0.12) { lit[note.pitch] = Palette.velocity(note.velocity) }
-                    Keyboard.full.draw(in: context, CGRect(origin: .zero, size: size), lit: lit, labels: true)
+        GeometryReader { geo in
+            // At least one row of bars stays in sight.
+            let keys = min(keyHeight, max(geo.size.height - 57 - Self.rowHeight - 2 * Self.gap, KeySize.small))
+            VStack(spacing: 0) {
+                header(measures.count)
+                Rectangle().fill(Palette.line).frame(height: 1)
+                grid(measures)
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: !player.playing)) { _ in
+                    let now = player.position
+                    Canvas { context, size in
+                        var lit: [Int: Color] = [:]
+                        for (note, left) in zip(open.midi.notes, open.left) where note.start <= now && now < max(note.end, note.start + 0.12) {
+                            lit[note.pitch] = byHand ? Palette.hand(left: left, velocity: note.velocity) : Palette.velocity(note.velocity)
+                        }
+                        let fifths = open.analysis.key.fifths
+                        Keyboard.full.draw(in: context, CGRect(origin: .zero, size: size), lit: lit, labels: true,
+                                           name: keys < KeySize.named ? nil : { Spelling.name($0 % 12, fifths: fifths, german: german) })
+                    }
                 }
+                .frame(height: keys)
+                .accessibilityHidden(true)
+                .overlay(alignment: .top) { KeyGrip(shown: keys).offset(y: -13) }
             }
-            .frame(height: PieceStage.keyboardHeight)
-            .accessibilityHidden(true)
         }
     }
 
@@ -203,12 +214,13 @@ struct LeadSheetExport: View {
     @AppStorage(Prefs.german) private var german = false
     @State private var options = LeadSheet.Options()
     @State private var named = false
+    @AppStorage("sheetSixteenths") private var sixteenths = false
 
     var body: some View {
         Group {
             if let open = library.open { content(open) } else { Color.clear }
         }
-        .frame(width: 1000, height: 720)
+        .frame(width: 1000, height: 770)
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .preferredColorScheme(.dark)
@@ -217,8 +229,9 @@ struct LeadSheetExport: View {
     private func content(_ open: OpenPiece) -> some View {
         var o = options
         o.german = german
+        o.sixteenths = sixteenths
         if !named { o.title = open.piece.name }
-        let data = LeadSheet(midi: open.midi, analysis: open.analysis, meter: open.meter).pdf(o)
+        let data = LeadSheet(midi: open.midi, analysis: open.analysis, meter: open.meter, sixteenths: o.sixteenths).pdf(o)
         return HStack(spacing: 0) {
             PDFPreview(data: data)
             Rectangle().fill(Palette.divider).frame(width: 1)
@@ -237,6 +250,9 @@ struct LeadSheetExport: View {
                     heading("ALSO ON THE PAGE")
                     check("How to play each chord", $options.grips)
                     check("Bar numbers", $options.numbers)
+                    check("Sixteenth notes in fast runs", $sixteenths)
+                        .disabled(options.kind == .chords).opacity(options.kind == .chords ? 0.45 : 1)
+                        .help("More exact for playing with a steady beat. Free playing is easier to read without it.")
                 }
                 field("Title", Binding(get: { named ? options.title : open.piece.name }, set: { options.title = $0; named = true }))
                 field("Name under the title (optional)", $options.author)

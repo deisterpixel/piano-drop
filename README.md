@@ -17,7 +17,7 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 ![Model: Transkun](https://img.shields.io/badge/model-Transkun-8a5cd6)
 ![PyTorch](https://img.shields.io/badge/PyTorch-ee4c2c?logo=pytorch&logoColor=white)
 
-<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window with an open piece: a chord timeline, buttons for the arrangement and the lead sheet, the waveform, key, chord and notes of the moment, notes falling onto 88 keys, and hand positions for every chord">
+<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window with an open piece: a chord timeline, buttons for the arrangement and the lead sheet, the waveform, key, chord and notes of the moment, notes falling onto 88 keys in one colour for each hand, and hand positions for every chord">
 
 <sub>Rendered from the app with a made-up sample piece.</sub>
 
@@ -26,6 +26,10 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 <img src="docs/arrangement.jpg" width="100%" alt="The arrangement of the same piece, eight bars with one chord each above the keyboard, and the first page of its lead sheet with chord diagrams and both hands in notation">
 
 <sub>The arrangement and the lead sheet of the same sample piece.</sub>
+
+<img src="docs/chord.jpg" width="100%" alt="The chord of the moment shown large above the falling notes, with a position for both hands and the next chord, and the same chord in a small window of its own">
+
+<sub>The chord of the moment, large in the app or in a window of its own.</sub>
 
 </div>
 
@@ -39,6 +43,8 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 - **See it live:** keys light up with the sound at once. Notes, velocity, chords with hand positions and an early guess of the key appear while you play.
 - **Record live,** with pause. Click **Stop & Convert** when you are done and the MIDI file is made from the whole recording.
 - **Watch and listen:** play the recording or its MIDI file while the notes fall onto all 88 keys. Their colour shows the velocity, from soft teal to loud pink.
+- **Hands and keyboard size:** colour the notes by hand instead, with a bar over the keys where each hand lies, or show only the left or the right hand. Make the keyboard as tall as you like: pick one of three sizes or drag its edge. Which hand plays a note is an estimate.
+- **Large chord:** show the chord of the moment large above the notes, with a position for both hands, the next chord and the beats until then. **Detach** moves it to a small window of its own that can stay in front of other apps, for example on a second screen at the piano.
 - **Key and chords:** the app finds the key, the chord of the moment with its step in the key, and every chord change. **Chords in This Piece** lists each chord with a simple position for both hands. Click one to see it large; while the piece plays, the large view follows the music.
 - **Arrangement:** click **Arrangement** to see every bar with its chords, large enough to read at the piano, four bars to a line. The bar that is playing is marked, and a click on a bar plays from there. The keyboard and the chord list stay below.
 - **Lead sheet as a PDF:** click **Lead Sheet** to save the piece on paper: both hands in notation, the melody on one staff, or only bars and chords to play along. Chord names stand above the bars, with a small keyboard diagram for each chord if you like.
@@ -81,6 +87,11 @@ The piece opens when it is done. Press the space bar to play it, click the chord
 2. If the bars do not sit right, click **Tempo & Bars**: set the tempo, halve or double it, switch between 3/4 and 4/4, or move the first beat earlier or later. **Back to the Estimate** undoes it.
 3. Click **Lead Sheet** next to it, or **Export Lead Sheet…** in the ••• menu. Choose what to show, a title and a name, check the preview and click **Save PDF…**.
 
+### Large chord
+
+1. Click **Large Chord** above the falling notes, or press ⌘L. It works for an open piece and while listening; the next chord is only known for a piece.
+2. Click **Detach**, or press ⇧⌘L, to show it in a small window. Drag its edge to make it larger. **On Top** keeps it in front of other apps.
+
 ### Listen and record live
 
 1. Click **Live Input** and choose an audio input, such as a microphone, an interface or a virtual device, or an open app. The first time, macOS asks for permission. For apps you can change it in System Settings › Privacy & Security › Screen & System Audio Recording.
@@ -118,7 +129,7 @@ Good to know:
 - **The notes keep the timing you played.** They are not aligned to a beat grid, and both hands share one track.
 - **Key and chords are estimates.** They work best when chords are played clearly. Single notes, fast runs and changes of key can be read differently from how you meant them.
 - **Tempo and bars are estimates too.** They fit best when the playing keeps a steady beat. Free playing often needs the tempo or the first beat set by hand, and a fast 3/4 can be read as 4/4.
-- **The lead sheet is a simplified score.** Rhythms are rounded to eighth notes, the hands are split at middle C, and chords that last only one beat are left out.
+- **The lead sheet is a simplified score.** Rhythms are rounded to eighth notes, or to sixteenths in fast runs if you turn that on. Which hand plays a note is estimated from what a hand can reach and where it was before. Chords that last only one beat are left out.
 - **The very lowest and highest keys can be missed** (see [Accuracy](#accuracy)).
 
 ## How it works
@@ -128,9 +139,9 @@ Good to know:
 3. The notes and pedal events are written as a standard MIDI file.
 4. [`app/Music.swift`](app/Music.swift) reads it back. The key comes from comparing how long each pitch sounds with the Krumhansl-Kessler key profiles, the chords from the most likely sequence of 14 chord types (Viterbi).
 
-5. [`app/Meter.swift`](app/Meter.swift) finds the beat: it follows the note onsets with a tempo between 45 and 180 beats per minute and places the bar lines where chords change and bass notes fall. [`app/LeadSheet.swift`](app/LeadSheet.swift) sets the notes in bars and draws the PDF itself, without a notation library.
+5. [`app/Meter.swift`](app/Meter.swift) finds the beat: it follows the note onsets with a tempo between 45 and 180 beats per minute and places the bar lines where chords change and bass notes fall. [`app/Hands.swift`](app/Hands.swift) shares the notes between the hands with a beam search over reach and movement, and [`app/LeadSheet.swift`](app/LeadSheet.swift) sets them in bars and draws the PDF itself, without a notation library.
 
-The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
+The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/ChordNow.swift`](app/ChordNow.swift) the large chord and its window, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
 
 The Transkun code in [`transkun/`](transkun) is unchanged from the original. Its own README is in [`docs/transkun.md`](docs/transkun.md).
 

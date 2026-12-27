@@ -32,6 +32,8 @@ struct OpenPiece {
     let analysis: Analysis
     /// The same notes with the time the pedal keeps them ringing.
     let ringing: [PianoNote]
+    /// For every note whether the left hand plays it, as far as one can tell.
+    let left: [Bool]
     /// The lowest and highest sample of every hundredth of a second.
     var wave: [(Float, Float)] = []
     static let waveRate = 100.0
@@ -39,7 +41,7 @@ struct OpenPiece {
     var meter: Meter
 
     init(piece: Piece, midi: MidiFile, analysis: Analysis) {
-        self.piece = piece; self.midi = midi; self.analysis = analysis; ringing = midi.sounding
+        self.piece = piece; self.midi = midi; self.analysis = analysis; ringing = midi.sounding; left = Hands.left(midi.notes)
         meter = Self.meter(piece, midi, analysis)
     }
 
@@ -51,6 +53,7 @@ struct OpenPiece {
         midi = try MidiFile(Data(contentsOf: piece.midiURL))
         analysis = Analysis(midi)
         ringing = midi.sounding
+        left = Hands.left(midi.notes)
         self.piece = piece
         meter = Self.meter(piece, midi, analysis)
     }

@@ -4,9 +4,13 @@ import SwiftUI
 enum Prefs {
     static let trim = "removeSilence", pedal = "includePedal", markers = "writeMarkers"
     static let softest = "softestNote", german = "germanNoteNames", folderPath = "recordingsFolder", chords = "showChords"
+    static let keyHeight = "keyboardHeight", handColors = "colorByHand", shownHands = "shownHands"
+    static let largeChord = "largeChord", chordOnTop = "chordWindowOnTop"
 
     static func register() {
-        UserDefaults.standard.register(defaults: [trim: true, pedal: true, markers: true, softest: 0, german: false, chords: true])
+        UserDefaults.standard.register(defaults: [trim: true, pedal: true, markers: true, softest: 0, german: false, chords: true, chordOnTop: true])
+        // Nobody should wonder tomorrow where the other hand has gone.
+        UserDefaults.standard.removeObject(forKey: shownHands)
     }
 
     static func on(_ key: String) -> Bool { UserDefaults.standard.bool(forKey: key) }

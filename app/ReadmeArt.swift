@@ -89,6 +89,32 @@ struct ReadmeSheet: View {
     }
 }
 
+/// The large chord in the window, and in its own window next to it.
+struct ReadmeChord: View {
+    let open: OpenPiece
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [Color(hex: 0x33244A), Color(hex: 0x110C18)], startPoint: .top, endPoint: .bottom)
+            ContentView()
+                .frame(width: 900, height: 800)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.background).shadow(color: .black.opacity(0.6), radius: 50, y: 24))
+                .offset(x: 36, y: 30)
+            ChordCard(moment: ChordMoment(open, at: Player.shared.position))
+                .frame(width: 380, height: 319).foregroundStyle(Palette.text).background(Palette.background)
+                .overlay(alignment: .topLeading) { Circle().fill(Color(hex: 0xFF5F57)).frame(width: 12, height: 12).padding(12) }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.2)))
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.background).shadow(color: .black.opacity(0.7), radius: 40, y: 20))
+                .offset(x: 790, y: 632)
+        }
+        .frame(width: 1200, height: 980)
+        .clipped()
+    }
+}
+
 struct ReadmeLogo: View {
     let dark: Bool
 
@@ -107,7 +133,11 @@ struct ReadmeLogo: View {
 func renderReadmeArt(to folder: URL) throws {
     renderingArt = true
     // The same picture whatever is set on this Mac. Nothing of this is saved.
-    UserDefaults.standard.setVolatileDomain([Prefs.chords: true, Prefs.german: false], forName: UserDefaults.argumentDomain)
+    func set(largeChord: Bool) {
+        UserDefaults.standard.setVolatileDomain([Prefs.chords: true, Prefs.german: false, Prefs.handColors: true, Prefs.shownHands: ShownHands.both.rawValue,
+                                                 Prefs.keyHeight: KeySize.small, Prefs.largeChord: largeChord], forName: UserDefaults.argumentDomain)
+    }
+    set(largeChord: false)
     let open = samplePiece()
     Library.shared.show(open)
     Player.shared.seek(5.4)
@@ -131,6 +161,8 @@ func renderReadmeArt(to folder: URL) throws {
         try save(ReadmeSheet(page: page.thumbnail(of: NSSize(width: 1230, height: 1740), for: .mediaBox)), "arrangement.jpg", jpeg: true)
         artArrangement = false
     }
+    set(largeChord: true)
+    try save(ReadmeChord(open: open), "chord.jpg", jpeg: true)
     try save(ReadmeLogo(dark: false), "logo-light.png")
     try save(ReadmeLogo(dark: true), "logo-dark.png")
 }
