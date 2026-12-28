@@ -30,6 +30,8 @@ mv "$RES/python/lib/libpython3.10.dylib" "$APP/Contents/Frameworks/"
 rm -rf "$RES/python/"{bin,include,share,BUILD} "$RES/python/lib/"pkgconfig
 rm -rf "$LIB/"{test,idlelib,tkinter,turtledemo,ensurepip,lib2to3,distutils/command,config-*} "$LIB/lib-dynload/"xxlimited*
 rm -rf "$SITE/"{pip,pip-*,setuptools,setuptools-*,_distutils_hack,distutils-precedence.pth,pkg_resources} "$SITE/torch/"{include,share}
+# pretty_midi brings a sound font under the GPL that nothing here plays. It may not go to the App Store.
+rm -f "$SITE/pretty_midi/"*.sf2
 "$SRC/bin/python3" app/licenses.py "$LIB/site-packages" "$LIB/LICENSE.txt" LICENSE > "$RES/Licenses.txt"
 find "$RES/python" \( -name '*.a' -o -name '*.o' \) -delete
 rm -rf "$SITE/torch/bin"; mkdir "$SITE/torch/bin"
