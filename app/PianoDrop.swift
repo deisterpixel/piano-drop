@@ -366,6 +366,8 @@ struct ContentView: View {
     @AppStorage(Prefs.chords) private var sheet = true
     @AppStorage(Prefs.largeChord) private var largeChord = false
     @AppStorage(Prefs.score) private var score = false
+    // Changing it changes the smallest height of the window.
+    @AppStorage(Prefs.scoreSize) private var scoreSize = 1.0
     @AppStorage(Prefs.libraryWidth) private var libraryWidth = Sidebar.width
     @ObservedObject private var player = Player.shared
     @State private var enlarged: Chord?
@@ -404,7 +406,7 @@ struct ContentView: View {
         // The handles are on the stage with the falling notes.
         .onChange(of: library.trimming != nil) { _, trimming in if trimming { arrangement = false; enlarged = nil } }
         .onChange(of: arrangement) { if arrangement { library.trimming = nil } }
-        .onChange(of: score) { if let open { resizeWindow(height: (score ? 1 : -1) * (Score.of(open).height + 12)) } }
+        .onChange(of: score) { if let open { resizeWindow(height: (score ? 1 : -1) * (ScoreStrip.height(open, rest: heightBesideScore) + 12)) } }
         .onChange(of: player.practising) { if open != nil { resizeWindow(height: (player.practising ? 1 : -1) * (PracticeBar.height + 12)) } }
         .onChange(of: recorder.live) { enlarged = nil }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.audio], allowsMultipleSelection: true) {
@@ -414,10 +416,20 @@ struct ContentView: View {
 
     /// Everything that is shown needs its place, as far as the screen has it.
     private var smallestHeight: Double {
-        var height = sheet && (open != nil || recorder.live) ? largeChord ? 800.0 : 740 : 600
-        if open != nil { height += (score ? 100 : 0) + (player.practising ? 40 : 0) }
+        var height = heightWithoutScore
+        if let open, score { height += ScoreStrip.height(open, rest: height) }
         return min(height, (NSScreen.main?.visibleFrame.height ?? 900) - 10)
     }
+
+    /// The same without the notes on staves. Next to them, the rest only gets what it cannot do without.
+    private var heightWithoutScore: Double { score ? heightBesideScore : usualHeight }
+    private var usualHeight: Double {
+        (sheet && (open != nil || recorder.live) ? largeChord ? 800 : 740 : 600) + practice
+    }
+    private var heightBesideScore: Double {
+        (open == nil ? usualHeight : 700 + (largeChord ? ChordBand.height - HarmonyBar.height : 0) - (sheet ? 0 : ChordSheet.cardsHeight) + practice)
+    }
+    private var practice: Double { open != nil && player.practising ? PracticeBar.height + 12 : 0 }
 
     private var gear: some View {
         SettingsLink { Image(systemName: "gearshape").font(.system(size: 14)).foregroundStyle(Palette.muted).frame(width: 40, height: 30).contentShape(Rectangle()) }
@@ -434,7 +446,7 @@ struct ContentView: View {
             if let open {
                 Transport(open: open, arrangement: $arrangement)
                 if player.practising { PracticeBar(open: open) }
-                if score { ScoreStrip(open: open) }
+                if score { ScoreStrip(open: open, rest: heightBesideScore) }
             }
             Group {
                 if let open, arrangement { ArrangementStage(open: open, shown: $arrangement) }
