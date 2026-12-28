@@ -15,6 +15,21 @@ struct IconButton: ButtonStyle {
     }
 }
 
+/// A pill that shrinks to a circle when it has only a symbol.
+struct CompactPill: ButtonStyle {
+    let filled: Bool, words: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(filled ? Palette.background : Palette.text)
+            .padding(.horizontal, words ? 13 : 0).frame(width: words ? nil : 36, height: 36)
+            .background(Capsule().fill(filled ? Palette.accent : .clear))
+            .overlay(Capsule().strokeBorder(filled ? .clear : Palette.outline))
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.75 : 1)
+    }
+}
+
 /// Two or more choices in one capsule.
 struct Choice<Value: Hashable>: View {
     let label: String
@@ -66,8 +81,25 @@ struct Transport: View {
     var arrangement: Binding<Bool> = .constant(false)
     @ObservedObject var player = Player.shared
     @AppStorage(Prefs.german) private var german = false
+    @AppStorage(Prefs.score) private var score = false
+    /// What is being dragged along the scrubber.
+    @State private var grabbed: Grip?
+    private enum Grip { case place, start, end }
 
     var body: some View {
+        // In a narrow window the buttons lose their words before the scrubber loses its length.
+        ViewThatFits(in: .horizontal) { row(words: true); row(words: false) }.frame(height: 48)
+    }
+
+    private func toggle(_ title: String, _ image: String, words: Bool, on: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if words { Label(title, systemImage: image).fixedSize() } else { Image(systemName: image) }
+        }
+        .buttonStyle(CompactPill(filled: on, words: words))
+        .help(help).accessibilityLabel(title).accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func row(words: Bool) -> some View {
         HStack(spacing: 12) {
             Button { player.toggle() } label: {
                 Image(systemName: player.playing ? "pause.fill" : "play.fill")
@@ -86,19 +118,40 @@ struct Transport: View {
                     scrubber(now)
                 }
             }
-            Button { arrangement.wrappedValue.toggle() } label: { Label("Arrangement", systemImage: "square.grid.2x2") }
-                .buttonStyle(PillButton(filled: arrangement.wrappedValue))
-                .help(arrangement.wrappedValue ? "Back to the falling notes" : "Show all chords large, bar by bar")
-                .accessibilityAddTraits(arrangement.wrappedValue ? .isSelected : [])
-            Button { Library.shared.exporting = true } label: { Label("Lead Sheet", systemImage: "square.and.arrow.up") }
-                .buttonStyle(PillButton(filled: false))
-                .help("Save the notes and chords as a PDF")
-                .accessibilityLabel("Export Lead Sheet")
+            HStack(spacing: 8) {
+                toggle("Score", "music.note.list", words: words, on: score, help: score ? "Hide the notes on staves" : "Show the notes on staves, and which ones are playing") { score.toggle() }
+                toggle("Practice", "repeat", words: words, on: player.practising,
+                       help: player.practising ? "Close, and play at full speed again" : "Play slower, or repeat a few bars") { player.practising.toggle() }
+                toggle("Arrangement", "square.grid.2x2", words: words, on: arrangement.wrappedValue,
+                       help: arrangement.wrappedValue ? "Back to the falling notes" : "Show all chords large, bar by bar") { arrangement.wrappedValue.toggle() }
+                toggle("Lead Sheet", "square.and.arrow.up", words: words, on: false, help: "Export a lead sheet: save the notes and chords as a PDF") { Library.shared.exporting = true }
+            }
             Choice(label: "Sound", options: [(Player.Sound.recording, "Recording"), (.midi, "MIDI")], selection: player.sound,
                    icons: [.recording: "speaker.wave.2", .midi: "pianokeys"]) { player.use($0) }
                 .help(player.hasRecording ? "Listen to the recording or to the MIDI file" : "The recording is no longer there")
         }
-        .frame(height: 48)
+    }
+
+    /// The nearest start of a bar, or exactly this time while the Option key is down.
+    private func snapped(_ time: Double) -> Double {
+        if NSEvent.modifierFlags.contains(.option) { return time }
+        let bars = (0...open.meter.bars).map { min(max(open.meter.start(bar: $0), 0), open.piece.duration) }
+        return bars.min { abs($0 - time) < abs($1 - time) } ?? time
+    }
+
+    private func drag(_ drag: DragGesture.Value, width: Double) {
+        let scale = width / max(open.piece.duration, 0.1), time = min(max(drag.location.x / scale, 0), open.piece.duration)
+        if grabbed == nil {
+            grabbed = .place
+            if let loop = player.loop {
+                let a = abs(drag.startLocation.x - loop.lowerBound * scale), b = abs(drag.startLocation.x - loop.upperBound * scale)
+                if min(a, b) < 9 { grabbed = a < b ? .start : .end }
+            }
+        }
+        guard let loop = player.loop, grabbed != .place else { player.seek(time); return }
+        let to = snapped(time)
+        if grabbed == .start, loop.upperBound - to > 0.4 { player.loop = to...loop.upperBound }
+        if grabbed == .end, to - loop.lowerBound > 0.4 { player.loop = loop.lowerBound...to }
     }
 
     private func scrubber(_ now: Double) -> some View {
@@ -115,14 +168,24 @@ struct Transport: View {
                     if name.measure(in: size).width + 8 < part.width { inner.draw(name, at: CGPoint(x: part.minX + 5, y: part.midY), anchor: .leading) }
                 }
                 inner.fill(Path(CGRect(x: 0, y: bar.minY, width: now * scale, height: bar.height)), with: .color(Palette.accent.opacity(0.35)))
+                if let loop = player.loop {
+                    let a = loop.lowerBound * scale, b = loop.upperBound * scale
+                    inner.fill(Path(CGRect(x: 0, y: bar.minY, width: a, height: bar.height)), with: .color(Palette.background.opacity(0.6)))
+                    inner.fill(Path(CGRect(x: b, y: bar.minY, width: size.width - b, height: bar.height)), with: .color(Palette.background.opacity(0.6)))
+                    context.stroke(Path(roundedRect: CGRect(x: a, y: 2, width: b - a, height: size.height - 4), cornerRadius: 6), with: .color(Palette.teal), lineWidth: 2)
+                    for x in [a, b] {
+                        context.fill(Path(roundedRect: CGRect(x: min(max(x - 4, 0), size.width - 8), y: 8, width: 8, height: size.height - 16), cornerRadius: 4), with: .color(Palette.teal))
+                    }
+                }
                 let head = CGRect(x: min(max(now * scale - 1.5, 0), size.width - 3), y: 0, width: 3, height: size.height)
                 context.fill(Path(roundedRect: head.insetBy(dx: -2, dy: 0), cornerRadius: 3), with: .color(Palette.background))
                 context.fill(Path(roundedRect: head, cornerRadius: 1.5), with: .color(Palette.text))
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0).onChanged { player.seek($0.location.x / geo.size.width * open.piece.duration) })
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag($0, width: geo.size.width) }.onEnded { _ in grabbed = nil })
         }
-        .frame(height: 44)
+        .frame(height: 44).frame(minWidth: 280)
+        .help(player.loop == nil ? "" : "Drag the green handles to change the part that repeats. Hold Option to leave the bars.")
         .accessibilityElement()
         .accessibilityLabel("Position")
         .accessibilityValue(clock(now))
@@ -232,60 +295,137 @@ struct ChordSheet: View {
     }
 }
 
-/// Recorded and imported pieces, newest first.
+/// How the library is sorted.
+enum LibrarySort: String, CaseIterable {
+    case newest = "Newest First", oldest = "Oldest First", name = "Name", longest = "Longest First", shortest = "Shortest First", key = "Key"
+
+    func sort(_ pieces: [Piece]) -> [Piece] {
+        func byName(_ a: Piece, _ b: Piece) -> Bool { a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        return switch self {
+        case .newest: pieces.sorted { $0.date > $1.date }
+        case .oldest: pieces.sorted { $0.date < $1.date }
+        case .name: pieces.sorted(by: byName)
+        case .longest: pieces.sorted { $0.duration > $1.duration }
+        case .shortest: pieces.sorted { $0.duration < $1.duration }
+        case .key: pieces.sorted { ($0.tonic, $0.minor ? 1 : 0) == ($1.tonic, $1.minor ? 1 : 0) ? byName($0, $1) : ($0.tonic, $0.minor ? 1 : 0) < ($1.tonic, $1.minor ? 1 : 0) }
+        }
+    }
+}
+
+/// Recorded and imported pieces.
 struct Sidebar: View {
     @ObservedObject var library = Library.shared
-    @AppStorage(Prefs.german) private var german = false
     @AppStorage(Prefs.folderPath) private var folderPath = ""
-    static let width = 270.0
+    @AppStorage(Prefs.librarySort) private var sort = LibrarySort.newest
+    @AppStorage(Prefs.favoritesOnly) private var favoritesOnly = false
+    @AppStorage(Prefs.libraryWidth) private var wide = Self.width
+    @State private var start: Double?
+    static let width = 270.0, range = 220.0...520.0
 
     var body: some View {
-        let pieces = library.available
+        let all = library.available, pieces = sort.sort(favoritesOnly ? all.filter { $0.favorite == true } : all)
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("LIBRARY").font(.system(size: 11, weight: .bold)).tracking(1.1)
-                Spacer()
-                Text(pieces.count == 1 ? "1 piece" : "\(pieces.count) pieces").font(.system(size: 12))
+            HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("LIBRARY").font(.system(size: 11, weight: .bold)).tracking(1.1)
+                    Text(pieces.count == 1 ? "1 piece" : "\(pieces.count) pieces").font(.system(size: 12))
+                }
+                Spacer(minLength: 0)
+                Button { favoritesOnly.toggle() } label: {
+                    Image(systemName: favoritesOnly ? "star.fill" : "star").foregroundStyle(favoritesOnly ? Palette.peach : Palette.muted)
+                        .frame(width: 28, height: 28).background(RoundedRectangle(cornerRadius: 7).fill(favoritesOnly ? Palette.divider : .clear)).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(favoritesOnly ? "Show all pieces" : "Show only favorites")
+                .accessibilityLabel("Only favorites").accessibilityAddTraits(favoritesOnly ? .isSelected : [])
+                Menu {
+                    Picker("Sort By", selection: $sort) { ForEach(LibrarySort.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.inline)
+                } label: { Image(systemName: "arrow.up.arrow.down").foregroundStyle(Palette.muted).frame(width: 28, height: 28).contentShape(Rectangle()) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .help("Sorted by: \(sort.rawValue)").accessibilityLabel("Sort the library")
             }
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(Palette.muted).padding(.horizontal, 4)
             if pieces.isEmpty {
-                Text("Pieces you convert or record show up here.").font(.system(size: 13)).foregroundStyle(Palette.muted).padding(.horizontal, 4)
+                Text(all.isEmpty ? "Pieces you convert or record show up here." : "No favorites yet. Click the star next to a piece.")
+                    .font(.system(size: 13)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
             }
-            ScrollView { LazyVStack(spacing: 4) { ForEach(pieces) { row($0) } } }
+            ScrollView { LazyVStack(spacing: 4) { ForEach(pieces) { PieceRow(piece: $0, current: library.open?.piece.id == $0.id) } } }
             Text("Live recordings are in \(friendlyPath(Prefs.folder)).")
                 .font(.system(size: 12)).foregroundStyle(Palette.muted).padding(.horizontal, 4)
         }
         .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 16)
-        .frame(width: Self.width)
+        .frame(width: wide)
         .background(Color(hex: 0x1D1628))
-        .overlay(alignment: .trailing) { Rectangle().fill(Palette.divider).frame(width: 1) }
+        .overlay(alignment: .trailing) { Rectangle().fill(start == nil ? Palette.divider : Palette.accent).frame(width: start == nil ? 1 : 2) }
+        .overlay(alignment: .trailing) { edge }
+        .zIndex(1)
     }
 
-    private func row(_ piece: Piece) -> some View {
-        let current = library.open?.piece.id == piece.id, tint = piece.live ? Palette.accent : Palette.teal
-        return Button { library.select(piece) } label: {
+    /// The right edge, to make the library wider or narrower.
+    private var edge: some View {
+        Color.clear.frame(width: 11).contentShape(Rectangle())
+            .pointer(.resizeLeftRight).offset(x: 5)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { drag in
+                    let from = start ?? wide
+                    start = from
+                    resize(from + drag.translation.width)
+                }
+                .onEnded { _ in start = nil })
+            .simultaneousGesture(TapGesture(count: 2).onEnded { resize(Self.width) })
+            .help("Drag to resize the library. Double-click for the usual width.")
+            .accessibilityElement().accessibilityLabel("Library width").accessibilityValue("\(Int(wide)) points")
+            .accessibilityAdjustableAction { resize(wide + ($0 == .increment ? 20 : -20)) }
+    }
+
+    private func resize(_ to: Double) {
+        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) else { return }
+        // The window grows along where the rest would get too narrow, as far as the screen goes.
+        let most = min(Self.range.upperBound, (window.screen?.visibleFrame.width ?? 1440) - ContentView.smallestWidth)
+        wide = min(max(to, Self.range.lowerBound), max(most, Self.range.lowerBound)).rounded()
+        let lacking = ContentView.smallestWidth + wide - window.frame.width
+        if lacking > 0 { resizeWindow(width: lacking, animate: false) }
+    }
+}
+
+private struct PieceRow: View {
+    let piece: Piece, current: Bool
+    @AppStorage(Prefs.german) private var german = false
+    @State private var hovering = false
+
+    var body: some View {
+        let tint = piece.live ? Palette.accent : Palette.teal, favorite = piece.favorite == true
+        Button { Library.shared.select(piece) } label: {
             HStack(spacing: 10) {
                 Image(systemName: piece.live ? "waveform" : "music.note").font(.system(size: 14, weight: .bold)).foregroundStyle(tint)
                     .frame(width: 32, height: 32).background(RoundedRectangle(cornerRadius: 8).fill(tint.opacity(0.18)))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(piece.name).font(.system(size: 13, weight: .bold)).truncationMode(.middle)
-                    Text("\(clock(piece.duration)) · \(noteCount(piece.notes)) · \(piece.live ? "Live" : "File")")
+                    Text("\(clock(piece.duration)) · \(noteCount(piece.notes)) · \(piece.key.short(german: german))")
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
                 Spacer(minLength: 0)
-                Text(piece.key.short(german: german)).font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.muted)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.line))
             }
             .lineLimit(1)
-            .padding(8)
+            .padding(8).padding(.trailing, 22)
             .background(RoundedRectangle(cornerRadius: 10).fill(current ? Palette.divider : .clear))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(current ? Palette.outline : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(current ? .isSelected : [])
-        .help(piece.name)
+        .overlay(alignment: .trailing) {
+            Button { Library.shared.toggleFavorite(piece) } label: {
+                Image(systemName: favorite ? "star.fill" : "star").font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(favorite ? Palette.peach : Palette.muted).opacity(favorite || hovering || current ? 1 : 0.35)
+                    .frame(width: 28, height: 40).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(favorite ? "Remove from favorites" : "Add to favorites")
+            .accessibilityLabel("Favorite").accessibilityAddTraits(favorite ? .isSelected : [])
+        }
+        .onHover { hovering = $0 }
+        .help("\(piece.name), \(piece.live ? "recorded live" : "from a file")")
         .contextMenu { PieceActions(piece: piece) }
     }
 }
@@ -298,7 +438,11 @@ struct PieceActions: View {
         Group {
             Button { Library.shared.renaming = piece } label: { Label("Rename…", systemImage: "pencil") }
             Button { NSWorkspace.shared.activateFileViewerSelecting([piece.midiURL]) } label: { Label("Show in Finder", systemImage: "folder") }
+            Button { Library.shared.toggleFavorite(piece) } label: {
+                Label(piece.favorite == true ? "Remove from Favorites" : "Add to Favorites", systemImage: piece.favorite == true ? "star.slash" : "star")
+            }
             if Library.shared.open?.piece.id == piece.id {
+                Button { Library.shared.trimming = 0...max(piece.duration, 0.1) } label: { Label("Trim…", systemImage: "scissors") }
                 Button { Library.shared.exporting = true } label: { Label("Export Lead Sheet…", systemImage: "square.and.arrow.up") }
             }
             if let app = NSWorkspace.shared.urlForApplication(toOpen: piece.midiURL) {

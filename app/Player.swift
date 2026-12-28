@@ -10,6 +10,12 @@ final class Player: ObservableObject {
     @Published private(set) var playing = false
     @Published private(set) var sound = Sound.recording
     @Published private(set) var hasRecording = false
+    /// Whether the practice controls are shown. Without them the piece plays as usual.
+    @Published var practising = false { didSet { if !practising { loop = nil; speed = 1 } } }
+    /// The part that is played over and over.
+    @Published var loop: ClosedRange<Double>? { didSet { if playing, let loop, !loop.contains(position) { seek(loop.lowerBound) } } }
+    /// From half to full tempo, at the same pitch.
+    @Published var speed = 1.0 { didSet { audio?.rate = Float(speed); midi?.rate = Float(speed) } }
     /// Where playback rests while paused.
     @Published private var resting = 0.0
     private(set) var duration = 0.0
@@ -30,8 +36,10 @@ final class Player: ObservableObject {
         audio = try? AVAudioPlayer(contentsOf: open.piece.audioURL)
         // Without a sound bank macOS uses its own piano.
         midi = try? AVMIDIPlayer(contentsOf: open.piece.midiURL, soundBankURL: nil)
+        audio?.enableRate = true
         midi?.prepareToPlay()
         audio?.prepareToPlay()
+        audio?.rate = Float(speed)
         offset = open.piece.offset
         duration = open.piece.duration
         hasRecording = audio != nil
@@ -43,6 +51,7 @@ final class Player: ObservableObject {
 
     func unload() {
         pause()
+        loop = nil
         audio = nil; midi = nil; duration = 0; resting = 0; hasRecording = false
     }
 
@@ -51,6 +60,7 @@ final class Player: ObservableObject {
     func play() {
         guard !playing, duration > 0 else { return }
         if resting >= duration - 0.05 { resting = 0 }
+        if let loop, resting < loop.lowerBound || resting >= loop.upperBound - 0.05 { resting = loop.lowerBound }
         switch sound {
         case .recording:
             guard let audio else { return }
@@ -60,11 +70,13 @@ final class Player: ObservableObject {
             guard let midi else { return }
             midi.currentPosition = resting
             midi.play()
+            midi.rate = Float(speed)
         }
         playing = true
-        watcher = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
-            Task { @MainActor in Player.shared.checkEnd() }
-        }
+        let timer = Timer(timeInterval: 0.02, repeats: true) { _ in MainActor.assumeIsolated { Player.shared.checkEnd() } }
+        // Goes on while a menu is open or something is dragged.
+        RunLoop.main.add(timer, forMode: .common)
+        watcher = timer
     }
 
     func pause() {
@@ -79,11 +91,20 @@ final class Player: ObservableObject {
     private func checkEnd() {
         guard playing else { return }
         let running = sound == .midi ? midi?.isPlaying ?? false : audio?.isPlaying ?? false
+        if let loop {
+            // A player that has reached the end of its file cannot be sent back, so it turns just before.
+            let end = min(loop.upperBound - 0.01, duration - 0.06, sound == .recording ? (audio?.duration ?? 0) - offset - 0.06 : .infinity)
+            if running, position >= end { seek(loop.lowerBound) }
+            else if !running { audio?.stop(); audio?.prepareToPlay(); pause(); resting = loop.lowerBound; play() }
+            return
+        }
         if !running || position >= duration - 0.02 { pause(); resting = 0 }
     }
 
     func seek(_ time: Double) {
-        let target = min(max(time, 0), duration)
+        var target = min(max(time, 0), duration)
+        // While a part repeats, everything stays inside it.
+        if let loop { target = min(max(target, loop.lowerBound), max(loop.upperBound - 0.05, loop.lowerBound)) }
         guard playing else { resting = target; return }
         if sound == .recording { audio?.currentTime = target + offset } else { pause(); resting = target; play() }
     }

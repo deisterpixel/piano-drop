@@ -365,6 +365,9 @@ struct ContentView: View {
     @State private var sidebar = false
     @AppStorage(Prefs.chords) private var sheet = true
     @AppStorage(Prefs.largeChord) private var largeChord = false
+    @AppStorage(Prefs.score) private var score = false
+    @AppStorage(Prefs.libraryWidth) private var libraryWidth = Sidebar.width
+    @ObservedObject private var player = Player.shared
     @State private var enlarged: Chord?
     @State private var arrangement = artArrangement
 
@@ -389,7 +392,7 @@ struct ContentView: View {
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .ignoresSafeArea()
-        .frame(minWidth: Self.smallestWidth + (sidebar ? Sidebar.width : 0), minHeight: sheet && (open != nil || recorder.live) ? largeChord ? 800 : 740 : 600)
+        .frame(minWidth: Self.smallestWidth + (sidebar ? libraryWidth : 0), minHeight: smallestHeight)
         .preferredColorScheme(.dark)
         .dropDestination(for: URL.self) { urls, _ in
             converter.add(urls)
@@ -398,10 +401,22 @@ struct ContentView: View {
         .modifier(PieceQuestions())
         .sheet(isPresented: $library.exporting) { LeadSheetExport() }
         .onChange(of: library.open?.piece.id) { enlarged = nil }
+        // The handles are on the stage with the falling notes.
+        .onChange(of: library.trimming != nil) { _, trimming in if trimming { arrangement = false; enlarged = nil } }
+        .onChange(of: arrangement) { if arrangement { library.trimming = nil } }
+        .onChange(of: score) { if let open { resizeWindow(height: (score ? 1 : -1) * (Score.of(open).height + 12)) } }
+        .onChange(of: player.practising) { if open != nil { resizeWindow(height: (player.practising ? 1 : -1) * (PracticeBar.height + 12)) } }
         .onChange(of: recorder.live) { enlarged = nil }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.audio], allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { converter.add(urls) }
         }
+    }
+
+    /// Everything that is shown needs its place, as far as the screen has it.
+    private var smallestHeight: Double {
+        var height = sheet && (open != nil || recorder.live) ? largeChord ? 800.0 : 740 : 600
+        if open != nil { height += (score ? 100 : 0) + (player.practising ? 40 : 0) }
+        return min(height, (NSScreen.main?.visibleFrame.height ?? 900) - 10)
     }
 
     private var gear: some View {
@@ -414,9 +429,13 @@ struct ContentView: View {
         VStack(spacing: 12) {
             StatusBar(job: featured, open: open, sidebar: Binding(get: { sidebar }, set: { show in
                 sidebar = show
-                resizeWindow(width: show ? Sidebar.width : -Sidebar.width)
+                resizeWindow(width: show ? libraryWidth : -libraryWidth)
             }), choose: { choosing = true })
-            if let open { Transport(open: open, arrangement: $arrangement) }
+            if let open {
+                Transport(open: open, arrangement: $arrangement)
+                if player.practising { PracticeBar(open: open) }
+                if score { ScoreStrip(open: open) }
+            }
             Group {
                 if let open, arrangement { ArrangementStage(open: open, shown: $arrangement) }
                 else if let open { PieceStage(open: open, keyboard: .full) }
@@ -454,7 +473,7 @@ struct ContentView: View {
 }
 
 /// Grows or shrinks the window by this much, within the screen and with its top left corner in place.
-@MainActor func resizeWindow(width: Double = 0, height: Double = 0) {
+@MainActor func resizeWindow(width: Double = 0, height: Double = 0, animate: Bool = true) {
     guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
           !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
     var frame = window.frame
@@ -465,7 +484,7 @@ struct ContentView: View {
     frame.origin.x = min(frame.minX, screen.maxX - frame.width)
     frame.origin.y = max(frame.minY, screen.minY)
     // After SwiftUI has applied the new smallest size.
-    DispatchQueue.main.async { window.setFrame(frame, display: true, animate: true) }
+    DispatchQueue.main.async { window.setFrame(frame, display: true, animate: animate) }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
