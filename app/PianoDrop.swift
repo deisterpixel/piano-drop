@@ -422,6 +422,7 @@ struct ContentView: View {
     /// Kept between launches like the window's size, which includes the library.
     @AppStorage(Prefs.library) private var sidebar = false
     @AppStorage(Prefs.chords) private var sheet = true
+    @AppStorage(Prefs.largeChord) private var largeChord = false
     @State private var enlarged: Chord?
     @State private var arrangement = artArrangement
 
@@ -446,7 +447,7 @@ struct ContentView: View {
         .foregroundStyle(Palette.text)
         .background(Palette.background)
         .ignoresSafeArea()
-        .frame(minWidth: Self.smallestWidth + (sidebar ? Sidebar.width : 0), minHeight: sheet && (open != nil || recorder.live) ? 740 : 600)
+        .frame(minWidth: Self.smallestWidth + (sidebar ? Sidebar.width : 0), minHeight: sheet && (open != nil || recorder.live) ? largeChord ? 800 : 740 : 600)
         .preferredColorScheme(.dark)
         .dropDestination(for: URL.self) { urls, _ in
             converter.add(urls)
@@ -509,21 +510,21 @@ struct ContentView: View {
             resizeWindow(height: show ? ChordSheet.cardsHeight : -ChordSheet.cardsHeight)
         })
     }
+}
 
-    /// Grows or shrinks the window by this much, within the screen and with its top left corner in place.
-    private func resizeWindow(width: Double = 0, height: Double = 0) {
-        guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
-              !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
-        var frame = window.frame
-        frame.size.width = min(max(frame.width + width, Self.smallestWidth), screen.width)
-        let tall = min(max(frame.height + height, 600), screen.height)
-        frame.origin.y += frame.height - tall
-        frame.size.height = tall
-        frame.origin.x = min(frame.minX, screen.maxX - frame.width)
-        frame.origin.y = max(frame.minY, screen.minY)
-        // After SwiftUI has applied the new smallest size.
-        DispatchQueue.main.async { window.setFrame(frame, display: true, animate: true) }
-    }
+/// Grows or shrinks the window by this much, within the screen and with its top left corner in place.
+@MainActor func resizeWindow(width: Double = 0, height: Double = 0) {
+    guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
+          !window.styleMask.contains(.fullScreen), let screen = window.screen?.visibleFrame else { return }
+    var frame = window.frame
+    frame.size.width = min(max(frame.width + width, ContentView.smallestWidth), screen.width)
+    let tall = min(max(frame.height + height, 600), screen.height)
+    frame.origin.y += frame.height - tall
+    frame.size.height = tall
+    frame.origin.x = min(frame.minX, screen.maxX - frame.width)
+    frame.origin.y = max(frame.minY, screen.minY)
+    // After SwiftUI has applied the new smallest size.
+    DispatchQueue.main.async { window.setFrame(frame, display: true, animate: true) }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -536,10 +537,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        closeTogether()
         let args = CommandLine.arguments
         guard let flag = args.firstIndex(of: "--readme-art"), flag + 1 < args.count else { return }
         do { try renderReadmeArt(to: URL(filePath: args[flag + 1])) } catch { print(error); exit(1) }
         exit(0)
+    }
+
+    /// The chord window goes with the main window, or the app would run on without it.
+    private func closeTogether() {
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                if (note.object as? NSWindow)?.identifier?.rawValue.hasPrefix("main") == true { ChordWindow.shared.close() }
+            }
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) { Converter.shared.add(urls) }
@@ -553,12 +564,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct PianoDropApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @AppStorage(Prefs.largeChord) private var largeChord = false
+    @ObservedObject private var chordWindow = ChordWindow.shared
 
     var body: some Scene {
         Window("Piano Drop", id: "main") { ContentView() }
             .windowStyle(.hiddenTitleBar)
             .defaultSize(width: 1180, height: 760)
             .commands {
+                CommandGroup(before: .toolbar) {
+                    Toggle("Large Chord", isOn: $largeChord).keyboardShortcut("l")
+                    Toggle("Chord Window", isOn: Binding(get: { chordWindow.shown }, set: { _ in chordWindow.toggle() }))
+                        .keyboardShortcut("l", modifiers: [.command, .shift])
+                    Divider()
+                }
                 CommandGroup(replacing: .help) { AcknowledgementsButton() }
             }
         Window("Acknowledgements", id: "licenses") { Acknowledgements() }

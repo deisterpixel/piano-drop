@@ -24,6 +24,8 @@ struct Choice<Value: Hashable>: View {
     var height: CGFloat = 30
     /// A symbol in front of an option's title.
     var icons: [Value: String] = [:]
+    /// A coloured square in front of an option's title.
+    var tints: [Value: Color] = [:]
     let choose: (Value) -> Void
 
     var body: some View {
@@ -33,6 +35,10 @@ struct Choice<Value: Hashable>: View {
                 Button { choose(option.value) } label: {
                     HStack(spacing: 5) {
                         if let icon = icons[option.value] { Image(systemName: icon).accessibilityHidden(true) }
+                        if let tint = tints[option.value] {
+                            RoundedRectangle(cornerRadius: 2.5).fill(tint).frame(width: 9, height: 9)
+                                .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(on ? Palette.background : .clear)).accessibilityHidden(true)
+                        }
                         Text(option.title)
                     }
                     .font(.system(size: 12, weight: .bold))
@@ -180,7 +186,7 @@ struct ChordSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Palette.line))
     }
 
-    static let left = Color(hex: 0xB9A6EC), right = Color(hex: 0x8B70D6)
+    static let left = Palette.leftHand, right = Palette.rightHand
 
     private func hand(_ color: Color, _ name: String) -> some View {
         HStack(spacing: 5) {
@@ -414,19 +420,8 @@ struct ChordDetail: View {
                     Button { self.chord = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(IconButton()).keyboardShortcut(.cancelAction).accessibilityLabel("Close")
                 }
-                Canvas { context, size in
-                    let keys = Keyboard(48, 71)
-                    var lit = Dictionary(uniqueKeysWithValues: names.right.map { ($0.0, ChordSheet.right) })
-                    lit[names.left.0] = ChordSheet.left
-                    keys.draw(in: context, CGRect(origin: .zero, size: size), lit: lit)
-                    for (pitch, name) in [names.left] + names.right {
-                        let place = keys.note(pitch, width: size.width), white = Keyboard.isWhite(pitch)
-                        context.draw(Text(name).font(.system(size: white ? 20 : 15, weight: .heavy)).foregroundStyle(Palette.background),
-                                     at: CGPoint(x: place.x + place.width / 2, y: white ? size.height - 22 : size.height * 0.6 - 18))
-                    }
-                }
+                ChordKeys(chord: chord, key: key)
                 .frame(maxHeight: 320).clipShape(RoundedRectangle(cornerRadius: 10))
-                .accessibilityHidden(true)
                 HStack(spacing: 24) {
                     hand(ChordSheet.left, "Left hand", names.left.1)
                     hand(ChordSheet.right, "Right hand", names.right.map(\.1).joined(separator: "  "))

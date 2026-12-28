@@ -26,12 +26,15 @@ struct Keyboard: Equatable {
         return Self.isWhite(pitch) ? ((column + 0.1) * key, key * 0.8) : ((column + 0.7) * key, key * 0.6)
     }
 
-    func draw(in context: GraphicsContext, _ rect: CGRect, lit: [Int: Color], labels: Bool = false) {
+    func draw(in context: GraphicsContext, _ rect: CGRect, lit: [Int: Color], labels: Bool = false,
+              name: ((Int) -> String)? = nil) {
         let key = rect.width / Double(whites.count), blackHeight = rect.height * 0.6
         for (k, pitch) in whites.enumerated() {
             let area = CGRect(x: rect.minX + Double(k) * key, y: rect.minY, width: key - 1, height: rect.height)
             context.fill(Path(area), with: .color(lit[pitch] ?? Palette.text))
-            if labels, key >= 14, pitch % 12 == 0 {
+            if let name, lit[pitch] != nil {
+                context.draw(Text(name(pitch)).font(.system(size: 12, weight: .heavy)).foregroundStyle(Palette.background), at: CGPoint(x: area.midX, y: rect.maxY - 11))
+            } else if labels, key >= 14, pitch % 12 == 0 {
                 context.draw(Text("C\(pitch / 12 - 1)").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.outline),
                              at: CGPoint(x: area.midX, y: rect.maxY - 8))
             }
@@ -40,7 +43,13 @@ struct Keyboard: Equatable {
             let area = CGRect(x: rect.minX + (Double(column(pitch)) + 0.7) * key, y: rect.minY, width: key * 0.6, height: blackHeight)
             let shape = Path(roundedRect: area, cornerRadii: RectangleCornerRadii(bottomLeading: 3, bottomTrailing: 3))
             context.fill(shape, with: .color(lit[pitch] ?? Palette.background))
-            if lit[pitch] != nil { context.stroke(shape, with: .color(Palette.background), lineWidth: 1) }
+            if lit[pitch] != nil {
+                context.stroke(shape, with: .color(Palette.background), lineWidth: 1)
+                if let name {
+                    let sizes = [10, 9, 8, 7].map { context.resolve(Text(name(pitch)).font(.system(size: $0, weight: .heavy)).foregroundStyle(Palette.background)) }
+                    context.draw(sizes.first { $0.measure(in: rect.size).width <= area.width - 1 } ?? sizes[3], at: CGPoint(x: area.midX, y: area.maxY - 9))
+                }
+            }
         }
         context.fill(Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 3)), with: .color(Palette.accent))
     }
@@ -178,17 +187,24 @@ struct NotesLabel: View {
     var body: some View {
         HStack(spacing: 8) {
             StageLabel("MIDI NOTES")
-            HStack(spacing: 6) {
-                Text("soft")
-                LinearGradient(colors: [25, 55, 85].map(Palette.velocity), startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 52, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
-                Text("loud")
-            }
-            .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.muted)
+            LoudnessScale()
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(RoundedRectangle(cornerRadius: 4).fill(Palette.panel))
         }
         .offset(x: 10, y: 8)
+    }
+}
+
+/// The colours from soft to loud.
+struct LoudnessScale: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("soft")
+            LinearGradient(colors: [25, 55, 85].map(Palette.velocity), startPoint: .leading, endPoint: .trailing)
+                .frame(width: 52, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
+            Text("loud")
+        }
+        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.muted).fixedSize()
     }
 }
 
@@ -200,7 +216,9 @@ struct HarmonyBar: View {
     /// Set while the key is still open: said instead of it.
     var undecided: String?
     let chord: Chord?
-    let notes: [Sounding]
+    /// The notes that sound, all together or by hand.
+    let notes: [(title: String, left: Bool?, notes: [Sounding])]
+    @AppStorage(Prefs.handColors) private var byHand = false
     @AppStorage(Prefs.german) private var german = false
 
     static let height = 64.0
@@ -225,26 +243,32 @@ struct HarmonyBar: View {
                     }
                 }
             }
-            cell("NOTES NOW", width: nil) {
-                GeometryReader { geo in
-                    let room = max(Int((geo.size.width + 5) / 41), 1)
-                    HStack(spacing: 5) {
-                        ForEach(notes.prefix(notes.count > room ? room - 1 : room), id: \.pitch) { note in
-                            Text(Keyboard.label(note.pitch, german: german, fifths: key.fifths))
-                                .font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.background)
-                                .fixedSize().frame(width: 36, height: 24)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(Palette.velocity(note.velocity).opacity(note.held ? 1 : 0.5)))
-                        }
-                        if notes.count > room {
-                            Text("+\(notes.count - room + 1)").font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.muted).fixedSize()
-                        }
-                    }
-                    .frame(maxHeight: .infinity)
-                }
+            ForEach(notes, id: \.title) { group in
+                cell(group.title, width: nil) { chips(group.notes, left: group.left) }
+                    .overlay(alignment: .leading) { if group.title != notes[0].title { Rectangle().fill(Palette.line).frame(width: 1) } }
             }
         }
         .lineLimit(1)
         .frame(height: Self.height).background(Color(hex: 0x1F1729))
+    }
+
+    private func chips(_ notes: [Sounding], left: Bool?) -> some View {
+        GeometryReader { geo in
+            let room = max(Int((geo.size.width + 5) / 41), 1)
+            HStack(spacing: 5) {
+                ForEach(notes.prefix(notes.count > room ? room - 1 : room), id: \.pitch) { note in
+                    let color = if byHand, let left { Palette.hand(left: left, velocity: note.velocity) } else { Palette.velocity(note.velocity) }
+                    Text(Keyboard.label(note.pitch, german: german, fifths: key.fifths))
+                        .font(.system(size: 12, weight: .bold)).foregroundStyle(note.held ? Palette.background : Palette.text)
+                        .fixedSize().frame(width: 36, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(color.opacity(note.held ? 1 : 0.35)))
+                }
+                if notes.count > room {
+                    Text("+\(notes.count - room + 1)").font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.muted).fixedSize()
+                }
+            }
+            .frame(maxHeight: .infinity)
+        }
     }
 
     private func cell(_ title: String, width: CGFloat?, @ViewBuilder content: () -> some View) -> some View {
@@ -287,8 +311,7 @@ extension GraphicsContext {
     }
 
     /// One note as a bar over its key.
-    func drawNote(_ note: PianoNote, on keyboard: Keyboard, width: Double, y: Double, height: Double) {
-        let color = Palette.velocity(note.velocity)
+    func drawNote(_ note: PianoNote, on keyboard: Keyboard, width: Double, y: Double, height: Double, color: Color) {
         let place = keyboard.note(note.pitch, width: width)
         let bar = Path(roundedRect: CGRect(x: place.x, y: y, width: place.width, height: height), cornerRadius: min(4, place.width / 3))
         // The outline separates black keys from their white neighbours.
@@ -313,41 +336,74 @@ struct PieceStage: View {
     @ObservedObject var player = Player.shared
     @AppStorage(Prefs.german) private var german = false
 
-    static let waveHeight = 48.0, pitchHeight = 36.0, keyboardHeight = 62.0
+    @AppStorage(Prefs.keyHeight) private var keyHeight = KeySize.small
+    @AppStorage(Prefs.handColors) private var byHand = false
+    @AppStorage(Prefs.shownHands) private var hands = ShownHands.both
+    @AppStorage(Prefs.largeChord) private var large = false
+    @State private var bars = HandBars()
+
+    static let waveHeight = 48.0, pitchHeight = 36.0
     /// Seconds a note takes from the top to the keys.
     static let fall = 3.0
+    /// The sound with its line, and key, chord and controls with theirs.
+    private static let sound = waveHeight + pitchHeight + 2
+    private var lines: Double { (large ? ChordBand.height : HarmonyBar.height) + StageControls.height + 2 }
 
     var body: some View {
-        VStack(spacing: 0) {
-            TimelineView(.animation(minimumInterval: 1 / 60, paused: !player.playing)) { _ in
-                let now = player.position
-                Canvas { drawSound($0, $1, now) }
+        GeometryReader { geo in
+            // In a small window tall keys take the place of the sound, and never all of the notes.
+            let rest = geo.size.height - lines - (byHand ? HandBars.height : 0), roomy = rest - Self.sound - keyHeight >= 80
+            let keys = min(keyHeight, max(rest - (roomy ? Self.sound : 0) - 80, KeySize.small))
+            VStack(spacing: 0) {
+                if roomy {
+                    TimelineView(.animation(minimumInterval: 1 / 60, paused: !player.playing)) { _ in
+                        let now = player.position
+                        Canvas { drawSound($0, $1, now) }
+                    }
+                    .frame(height: Self.waveHeight + Self.pitchHeight)
+                    .overlay(alignment: .topLeading) { StageLabel("AUDIO").offset(x: 10, y: 6) }
+                    .accessibilityHidden(true)
+                    Rectangle().fill(Palette.accent.opacity(0.45)).frame(height: 2)
+                }
+                TimelineView(.animation(minimumInterval: 1 / 15, paused: !player.playing)) { _ in
+                    if large { ChordBand(moment: ChordMoment(open, at: player.position)) } else { harmony(player.position) }
+                }
+                Rectangle().fill(Palette.line).frame(height: 1)
+                StageControls { grow($0, in: geo.size.height) }
+                Rectangle().fill(Palette.line).frame(height: 1)
+                TimelineView(.animation(minimumInterval: 1 / 60, paused: !player.playing)) { _ in
+                    let now = player.position
+                    Canvas { drawNotes($0, $1, now, keys: keys) }
+                }
+                .accessibilityHidden(true)
+                .overlay(alignment: .bottom) { KeyGrip(shown: keys).offset(y: 13 - keys) }
             }
-            .frame(height: Self.waveHeight + Self.pitchHeight)
-            .overlay(alignment: .topLeading) { StageLabel("AUDIO").offset(x: 10, y: 6) }
-            .accessibilityHidden(true)
-            Rectangle().fill(Palette.accent.opacity(0.45)).frame(height: 2)
-            TimelineView(.animation(minimumInterval: 1 / 15, paused: !player.playing)) { _ in harmony(player.position) }
-            Rectangle().fill(Palette.line).frame(height: 1)
-            TimelineView(.animation(minimumInterval: 1 / 60, paused: !player.playing)) { _ in
-                let now = player.position
-                Canvas { drawNotes($0, $1, now) }
-            }
-            .overlay(alignment: .topLeading) { NotesLabel() }
-            .accessibilityHidden(true)
+            .onChange(of: large) { if large { grow(keyHeight, in: geo.size.height) } }
         }
+    }
+
+    /// Makes the window taller if keys of this height would leave too little for the rest.
+    private func grow(_ keys: Double, in height: Double) {
+        let lacking = keys + lines + Self.sound + HandBars.height + 130 - height
+        if lacking > 0 { resizeWindow(height: lacking) }
+    }
+
+    private func color(_ note: PianoNote, left: Bool) -> Color {
+        byHand ? Palette.hand(left: left, velocity: note.velocity) : Palette.velocity(note.velocity)
     }
 
     // MARK: Key, chord and notes
 
     private func harmony(_ now: Double) -> some View {
-        HarmonyBar(key: open.analysis.key, chord: open.analysis.chord(at: now)?.chord, notes: sounding(now))
+        HarmonyBar(key: open.analysis.key, chord: open.analysis.chord(at: now)?.chord,
+                   notes: [true, false].filter(hands.shows).map { ($0 ? "LEFT HAND" : "RIGHT HAND", $0, sounding(now, left: $0)) })
     }
 
-    /// Every pitch that sounds now, from low to high. Notes only the pedal keeps ringing are not held.
-    private func sounding(_ now: Double) -> [HarmonyBar.Sounding] {
+    /// Every pitch of a hand that sounds now, from low to high. Notes only the pedal keeps ringing are not held.
+    private func sounding(_ now: Double, left: Bool) -> [HarmonyBar.Sounding] {
         var notes: [Int: HarmonyBar.Sounding] = [:]
-        for (note, ringing) in zip(open.midi.notes, open.ringing) where note.start <= now {
+        for (i, note) in open.midi.notes.enumerated() where note.start <= now && open.left[i] == left {
+            let ringing = open.ringing[i]
             let held = now < max(note.end, note.start + 0.12)
             // After a few seconds a ringing string is hardly audible any more.
             if held || now < min(ringing.end, note.start + 4) { notes[note.pitch] = (note.pitch, note.velocity, held) }
@@ -380,8 +436,8 @@ struct PieceStage: View {
         context.drawLevels(levels, size: size, height: Self.pitchHeight)
     }
 
-    private func drawNotes(_ context: GraphicsContext, _ size: CGSize, _ now: Double) {
-        let zone = size.height - Self.keyboardHeight, scale = zone / Self.fall
+    private func drawNotes(_ context: GraphicsContext, _ size: CGSize, _ now: Double, keys: Double) {
+        let zone = size.height - keys - (byHand ? HandBars.height : 0), scale = zone / Self.fall
         func y(_ time: Double) -> Double { zone - (time - now) * scale }
         var air = context
         air.clip(to: Path(CGRect(x: 0, y: 0, width: size.width, height: max(zone, 0))))
@@ -390,20 +446,25 @@ struct PieceStage: View {
         for change in changes {
             air.drawDivider(y: y(change.start), width: size.width, color: Palette.muted.opacity(0.35))
         }
-        for note in open.ringing where note.end > now && note.start < now + Self.fall && keyboard.range ~= note.pitch {
+        for (note, left) in zip(open.ringing, open.left) where note.end > now && note.start < now + Self.fall && keyboard.range ~= note.pitch && hands.shows(left: left) {
             // The pedal: a faint trail as long as the string rings.
             let place = keyboard.note(note.pitch, width: size.width), height = min(note.end - note.start, 4) * scale
             air.fill(Path(roundedRect: CGRect(x: place.x, y: y(note.start) - height, width: place.width, height: height), cornerRadius: min(4, place.width / 3)),
-                     with: .color(Palette.velocity(note.velocity).opacity(0.16)))
+                     with: .color(color(note, left: left).opacity(0.16)))
         }
         var lit: [Int: Color] = [:]
-        for note in open.midi.notes where note.end + 0.12 > now && note.start < now + Self.fall {
+        for (note, left) in zip(open.midi.notes, open.left) where note.end + 0.12 > now && note.start < now + Self.fall && hands.shows(left: left) {
             let height = max((note.end - note.start) * scale - 1.5, 5)
-            air.drawNote(note, on: keyboard, width: size.width, y: y(note.start) - height, height: height)
-            if note.start <= now, now < max(note.end, note.start + 0.12) { lit[note.pitch] = Palette.velocity(note.velocity) }
+            air.drawNote(note, on: keyboard, width: size.width, y: y(note.start) - height, height: height, color: color(note, left: left))
+            if note.start <= now, now < max(note.end, note.start + 0.12) { lit[note.pitch] = color(note, left: left) }
         }
         for change in changes { air.drawChord(change.chord.name(in: open.analysis.key, german: german), y: y(change.start), size: size) }
-        keyboard.draw(in: context, CGRect(x: 0, y: zone, width: size.width, height: Self.keyboardHeight), lit: lit, labels: true)
+        if byHand {
+            bars.draw(in: context, CGRect(x: 0, y: zone, width: size.width, height: HandBars.height), open: open, keyboard: keyboard, now: now, gliding: player.playing, shown: hands)
+        }
+        let fifths = open.analysis.key.fifths
+        keyboard.draw(in: context, CGRect(x: 0, y: size.height - keys, width: size.width, height: keys), lit: lit, labels: true,
+                      name: keys < KeySize.named ? nil : { Spelling.name($0 % 12, fifths: fifths, german: german) })
     }
 }
 
@@ -418,22 +479,41 @@ struct LiveStage: View {
     @State private var bars = Bars()
     /// How long a note takes to the bottom.
     static let seconds = 4.0
-    private static let keysTop = PieceStage.pitchHeight, notesTop = keysTop + PieceStage.keyboardHeight
+    private static let keysTop = PieceStage.pitchHeight
+    @AppStorage(Prefs.largeChord) private var large = false
+    private var lines: Double { PieceStage.waveHeight + (large ? ChordBand.height : HarmonyBar.height) + 2 }
+    @AppStorage(Prefs.keyHeight) private var keyHeight = KeySize.small
     @AppStorage(Prefs.german) private var german = false
 
     /// Pitch levels that rise at once and sink slowly.
     private final class Bars { var levels = [Double](repeating: 0, count: LiveMeter.keys) }
 
     var body: some View {
-        VStack(spacing: 0) {
+        GeometryReader { geo in
+            stage(keys: min(keyHeight, max(geo.size.height - lines - Self.keysTop - 100, KeySize.small)), height: geo.size.height)
+                .onChange(of: large) { if large { grow(keyHeight, in: geo.size.height) } }
+        }
+        .task { if let listener { await harmony.follow(listener) } }
+    }
+
+    private func grow(_ keys: Double, in height: Double) {
+        let lacking = keys + lines + Self.keysTop + 160 - height
+        if lacking > 0 { resizeWindow(height: lacking) }
+    }
+
+    private func stage(keys: Double, height: Double) -> some View {
+        let notesTop = Self.keysTop + keys
+        return VStack(spacing: 0) {
             TimelineView(.animation(minimumInterval: 1 / 60)) { timeline in Canvas { [date = timeline.date] in drawSound($0, $1, date) } }
                 .frame(height: PieceStage.waveHeight)
                 .overlay(alignment: .topLeading) { StageLabel("AUDIO").offset(x: 10, y: 6) }
                 .accessibilityHidden(true)
             Rectangle().fill(Palette.line).frame(height: 1)
-            TimelineView(.animation(minimumInterval: 1 / 15)) { _ in bar }
+            TimelineView(.animation(minimumInterval: 1 / 15)) { _ in
+                if large { ChordBand(moment: ChordMoment(harmony, at: meter.snapshot().time)) } else { bar }
+            }
             Rectangle().fill(Palette.line).frame(height: 1)
-            TimelineView(.animation(minimumInterval: 1 / 60)) { timeline in Canvas { [date = timeline.date] in drawNotes($0, $1, date) } }
+            TimelineView(.animation(minimumInterval: 1 / 60)) { timeline in Canvas { [date = timeline.date] in drawNotes($0, $1, date, keys: keys) } }
                 .overlay(alignment: .topLeading) {
                     HStack(spacing: 8) {
                         NotesLabel()
@@ -445,10 +525,17 @@ struct LiveStage: View {
                                 .offset(x: 10, y: 8)
                         }
                     }
-                    .padding(.top, Self.notesTop)
+                    .padding(.top, notesTop)
                 }
+                .overlay(alignment: .topTrailing) {
+                    HStack(spacing: 8) {
+                        LargeChordButton()
+                        KeySizeChoice { grow($0, in: height) }
+                    }
+                    .padding(8).padding(.top, notesTop)
+                }
+                .overlay(alignment: .top) { KeyGrip(shown: keys, hanging: true).offset(y: notesTop - 13) }
         }
-        .task { if let listener { await harmony.follow(listener) } }
     }
 
     private var bar: some View {
@@ -456,7 +543,7 @@ struct LiveStage: View {
         var sounding: [Int: HarmonyBar.Sounding] = [:]
         for note in harmony.notes(now) where Self.held(note, now.time) { sounding[note.pitch] = (note.pitch, note.velocity, true) }
         return HarmonyBar(title: "KEY SO FAR", key: harmony.key, undecided: harmony.settled ? nil : harmony.failed ? "Not available" : "Listening…",
-                          chord: harmony.chord(at: now.time), notes: sounding.values.sorted { $0.pitch < $1.pitch })
+                          chord: harmony.chord(at: now.time), notes: [("NOTES NOW", nil, sounding.values.sorted { $0.pitch < $1.pitch })])
     }
 
     private static func held(_ note: PianoNote, _ now: Double) -> Bool { now < max(note.end + 0.05, note.start + 0.12) }
@@ -470,28 +557,29 @@ struct LiveStage: View {
         }
     }
 
-    private func drawNotes(_ context: GraphicsContext, _ size: CGSize, _ date: Date) {
-        let now = meter.snapshot()
+    private func drawNotes(_ context: GraphicsContext, _ size: CGSize, _ date: Date, keys: Double) {
+        let now = meter.snapshot(), notesTop = Self.keysTop + keys
         let first = Keyboard.full.whites.firstIndex(of: keyboard.whites[0])!
         for i in bars.levels.indices { bars.levels[i] = max(now.levels[i], bars.levels[i] * 0.9) }
         context.drawLevels(Array(bars.levels[first..<first + keyboard.whites.count]),
                            size: CGSize(width: size.width, height: Self.keysTop), height: PieceStage.pitchHeight)
 
-        let scale = max(size.height - Self.notesTop, 0) / Self.seconds
-        func y(_ time: Double) -> Double { Self.notesTop + (now.time - time) * scale }
+        let scale = max(size.height - notesTop, 0) / Self.seconds
+        func y(_ time: Double) -> Double { notesTop + (now.time - time) * scale }
         var air = context
-        air.clip(to: Path(CGRect(x: 0, y: Self.notesTop, width: size.width, height: max(size.height - Self.notesTop, 0))))
+        air.clip(to: Path(CGRect(x: 0, y: notesTop, width: size.width, height: max(size.height - notesTop, 0))))
         let changes = harmony.chords.filter { $0.start > now.time - Self.seconds - 0.5 }
         for change in changes { air.drawDivider(y: y(change.start), width: size.width, color: Palette.muted.opacity(0.35)) }
         var lit: [Int: Color] = [:]
         for note in harmony.notes(now) where note.end > now.time - Self.seconds {
             // A note that still sounds hangs on its key.
-            let held = Self.held(note, now.time), top = held ? Self.notesTop - 4 : y(note.end)
-            air.drawNote(note, on: keyboard, width: size.width, y: top, height: max(y(note.start) - top - 1.5, 5))
+            let held = Self.held(note, now.time), top = held ? notesTop - 4 : y(note.end)
+            air.drawNote(note, on: keyboard, width: size.width, y: top, height: max(y(note.start) - top - 1.5, 5), color: Palette.velocity(note.velocity))
             if held { lit[note.pitch] = Palette.velocity(note.velocity) }
         }
         for change in changes { air.drawChord(change.chord.name(in: harmony.key, german: german), y: y(change.start), size: size) }
-        keyboard.draw(in: context, CGRect(x: 0, y: Self.keysTop, width: size.width, height: PieceStage.keyboardHeight), lit: lit, labels: true)
+        keyboard.draw(in: context, CGRect(x: 0, y: Self.keysTop, width: size.width, height: keys), lit: lit, labels: true,
+                      name: keys < KeySize.named ? nil : { [fifths = harmony.key.fifths] in Spelling.name($0 % 12, fifths: fifths, german: german) })
     }
 }
 

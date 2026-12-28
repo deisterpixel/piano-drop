@@ -1,6 +1,6 @@
 import AppKit
 
-/// A piece written down: notes rounded to eighths, split between two hands, with the chords above.
+/// A piece written down: notes rounded to eighths or sixteenths, split between two hands, with the chords above.
 /// A sheet to read and play from, not an exact record of the playing.
 struct LeadSheet {
     enum Kind: String, CaseIterable { case piano, melody, chords }
@@ -11,10 +11,12 @@ struct LeadSheet {
         var author = ""
         var grips = true
         var numbers = true
+        /// Sixteenths where eighths would run notes together.
+        var sixteenths = false
         var german = false
     }
 
-    /// Notes struck together, or a rest. `slot` and `length` count eighths within the bar.
+    /// Notes struck together, or a rest. `slot` and `length` count sixteenths within the bar.
     struct Event {
         var slot: Int
         var length: Int
@@ -22,7 +24,7 @@ struct LeadSheet {
         /// Tied to the next event.
         var tied = false
         var up = true
-        /// 1 starts a pair of beamed eighths, 2 ends it.
+        /// How many notes the beam that starts here joins, or 0.
         var beam = 0
     }
 
@@ -39,14 +41,20 @@ struct LeadSheet {
     /// Every chord once, in the order they come up.
     let chords: [Chord]
 
-    init(midi: MidiFile, analysis: Analysis, meter: Meter) {
+    init(midi: MidiFile, analysis: Analysis, meter: Meter, sixteenths: Bool = false) {
         key = analysis.key
         per = meter.per
         tempo = Int(meter.tempo.rounded())
         chords = analysis.counted.map(\.chord)
-        let slots = meter.per * 2, total = meter.bars * slots, count = meter.bars
+        let slots = meter.per * 4, total = meter.bars * slots, count = meter.bars
         let sounding = midi.sounding
-        func slot(_ time: Double) -> Int { Int((meter.position(time) * 2).rounded()) }
+        let fine = sixteenths ? Self.fineBeats(sounding, meter) : []
+        func eighth(_ time: Double) -> Int { Int((meter.position(time) * 2).rounded()) * 2 }
+        func slot(_ time: Double) -> Int {
+            let at = meter.position(time)
+            return fine.contains(Int(at.rounded(.down))) ? Int((at * 4).rounded()) : eighth(time)
+        }
+        func struck(_ note: PianoNote) -> Int { min(max(slot(note.start), 0), total - 1) }
 
         // One voice: every new note ends the ones before it.
         func voice(_ notes: [PianoNote], keep: (Set<Int>) -> [Int]) -> [[Event]] {
@@ -54,10 +62,10 @@ struct LeadSheet {
             guard total > 0 else { return result }
             var onsets: [Int: (pitches: Set<Int>, end: Int)] = [:]
             for note in notes {
-                let a = min(max(slot(note.start), 0), total - 1)
-                var entry = onsets[a] ?? ([], a + 1)
+                let a = struck(note)
+                var entry = onsets[a] ?? ([], a + (a % 2 == 0 ? 2 : 1))
                 entry.pitches.insert(note.pitch)
-                entry.end = max(entry.end, slot(note.end))
+                entry.end = max(entry.end, eighth(note.end))
                 onsets[a] = entry
             }
             func emit(_ from: Int, _ to: Int, _ pitches: [Int]) {
@@ -68,7 +76,7 @@ struct LeadSheet {
                     else {
                         var q = p
                         while q < p + room {
-                            let value = Self.value(at: q, most: p + room - q, slots: slots)
+                            let value = Self.value(at: q, most: p + room - q, slots: slots, rest: pitches.isEmpty)
                             result[bar].append(Event(slot: q, length: value, pitches: pitches, tied: !pitches.isEmpty && a + q - p + value < to))
                             q += value
                         }
@@ -81,8 +89,8 @@ struct LeadSheet {
             for (i, a) in starts.enumerated() {
                 let next = i + 1 < starts.count ? starts[i + 1] : total
                 var b = min(onsets[a]!.end, next, a + 2 * slots, total)
-                // No rest for a single eighth before the next note.
-                if next - b == 1 { b = next }
+                // No rest for a single eighth or less before the next note.
+                if next - b <= 2 { b = next }
                 if a > cursor { emit(cursor, a, []) }
                 emit(a, b, keep(onsets[a]!.pitches))
                 cursor = b
@@ -91,10 +99,11 @@ struct LeadSheet {
             return result
         }
 
-        // Middle C and above is the right hand. Simple, and wrong where the hands cross.
-        let right = sounding.filter { $0.pitch >= 60 }, left = sounding.filter { $0.pitch < 60 }
+        // The same hands as on the stage.
+        let hands = zip(sounding, Hands.left(midi.notes))
+        let left = hands.filter(\.1).map(\.0), right = hands.filter { !$0.1 }.map(\.0)
         var upper = voice(right) { Array($0.sorted().suffix(5)) }
-        var lower = voice(left) { Array($0.sorted().prefix(4)) }
+        var lower = voice(left) { Array($0.sorted().prefix(5)) }
         var melody = voice(right) { [$0.max()!] }
         let fifths = analysis.key.fifths, minor = analysis.key.minor, tonic = analysis.key.tonic
         func stems(_ events: inout [Event], middle: Int) {
@@ -105,18 +114,17 @@ struct LeadSheet {
             var i = 0
             while i < events.count {
                 guard !events[i].pitches.isEmpty else { i += 1; continue }
-                var (low, high) = reach(events[i])
-                let pair = events[i].length == 1 && events[i].slot % 2 == 0 && i + 1 < events.count
-                    && events[i + 1].length == 1 && events[i + 1].slot == events[i].slot + 1 && !events[i + 1].pitches.isEmpty
-                if pair {
-                    let other = reach(events[i + 1])
-                    low = min(low, other.0); high = max(high, other.1)
-                    events[i].beam = 1; events[i + 1].beam = 2
+                // Notes shorter than a quarter share a beam within their beat.
+                var last = i
+                if events[i].length < 4 {
+                    while last + 1 < events.count, events[last + 1].length < 4, !events[last + 1].pitches.isEmpty,
+                          events[last + 1].slot / 4 == events[i].slot / 4 { last += 1 }
                 }
-                let up = low + high < 2 * middle
-                events[i].up = up
-                if pair { events[i + 1].up = up; i += 1 }
-                i += 1
+                let reaches = events[i...last].map(reach)
+                let up = reaches.map(\.0).min()! + reaches.map(\.1).max()! < 2 * middle
+                for k in i...last { events[k].up = up }
+                if last > i { events[i].beam = last - i + 1 }
+                i = last + 1
             }
         }
         for bar in 0..<count { stems(&upper[bar], middle: 34); stems(&lower[bar], middle: 22); stems(&melody[bar], middle: 34) }
@@ -128,7 +136,7 @@ struct LeadSheet {
             for (n, part) in measure.parts.enumerated() {
                 // A chord that lasts one beat before the next is passing, and stays out of the sheet.
                 guard let chord = part.chord, part.beats > 1 || n == measure.parts.count - 1 || measure.parts.count == 1 else { continue }
-                bar.chords.append((part.beat * 2, chord, chord != shown))
+                bar.chords.append((part.beat * 4, chord, chord != shown))
                 shown = chord
             }
             all.append(bar)
@@ -140,15 +148,38 @@ struct LeadSheet {
         loud = level < 36 ? "pp" : level < 52 ? "p" : level < 68 ? "mp" : level < 84 ? "mf" : level < 100 ? "f" : "ff"
     }
 
-    /// The longest note value that may start at this eighth of the bar.
-    static func value(at p: Int, most: Int, slots: Int) -> Int {
-        let half = slots == 8 ? 4 : 2
-        for value in [8, 6, 4, 3, 2] where value <= most {
+    /// The beats in which eighths are too coarse: two strikes would become one, or a strike sits well between two eighths.
+    static func fineBeats(_ notes: [PianoNote], _ meter: Meter) -> Set<Int> {
+        var found: Set<Int> = [], before: Double?, last = -Double.infinity
+        for start in notes.map(\.start).sorted() {
+            // Notes of a chord that is rolled a little count as one strike.
+            defer { last = start }
+            if start - last < 0.045 { continue }
+            let at = meter.position(start), beat = Int(at.rounded(.down))
+            if abs(at * 2 - (at * 2).rounded()) / 2 > 0.19 { found.insert(beat) }
+            if let before, at - before > 0.15, (at * 2).rounded() == (before * 2).rounded(), (at * 4).rounded() != (before * 4).rounded() {
+                found.insert(beat); found.insert(Int(before.rounded(.down)))
+            }
+            before = at
+        }
+        return found
+    }
+
+    /// The longest note value that may start at this sixteenth of the bar. In 4/4 the third beat stays visible.
+    static func value(at p: Int, most: Int, slots: Int, rest: Bool = false) -> Int {
+        let common = slots == 16
+        if rest {
+            // Rests stand on the beats and are never dotted.
+            for value in [8, 4, 2] where value <= most && p % value == 0 && (value < 8 || common) { return value }
+            return 1
+        }
+        for value in [16, 12, 8, 6, 4, 3, 2] where value <= most {
             switch value {
-            case 8: if slots == 8, p == 0 { return value }
-            case 6: if p == 0 { return value }
-            case 4, 3: if p % half == 0 { return value }
-            default: if p % 2 == 0 || (slots == 8 ? p % 4 == 1 : p + 2 <= slots) { return value }
+            case 16, 12: if p == 0 { return value }
+            case 8, 6: if p % (common ? 8 : 4) == 0 { return value }
+            case 4: if p % 4 == 0 || p % (common ? 8 : 4) == 2 { return value }
+            case 3: if p % 4 < 2 { return value }
+            default: if p % 4 != 3 { return value }
             }
         }
         return 1
@@ -196,7 +227,7 @@ extension LeadSheet {
     private func draw(_ o: Options, in c: CGContext) {
         let piano = o.kind == .piano, single = !piano
         let sp: CGFloat = piano ? 6 : 7.5
-        let left: CGFloat = 50, right = Self.page.width - 48, slots = per * 2
+        let left: CGFloat = 50, right = Self.page.width - 48, slots = per * 4
         let fifths = key.fifths
         let black = CGColor(gray: 0, alpha: 1), gray = CGColor(gray: 0.38, alpha: 1)
         func font(_ name: String, _ size: CGFloat) -> CTFont { CTFontCreateWithName(name as CFString, size, nil) }
@@ -272,13 +303,17 @@ extension LeadSheet {
             path.addCurve(to: p(-0.35, -1.38), control1: p(-0.1, -0.56), control2: p(-0.05, -0.9))
             path.closeSubpath(); c.addPath(path); c.fillPath()
         }
-        func eighthRest(_ x: CGFloat, _ y: CGFloat) {
-            dot(x - 0.32 * sp, y - 0.55 * sp, 0.27 * sp)
-            line(x + 0.48 * sp, y - 0.82 * sp, x - 0.02 * sp, y + 1.0 * sp, width: 0.17 * sp)
-            c.setLineWidth(0.15 * sp)
-            c.move(to: CGPoint(x: x - 0.4 * sp, y: y - 0.36 * sp))
-            c.addQuadCurve(to: CGPoint(x: x + 0.46 * sp, y: y - 0.74 * sp), control: CGPoint(x: x + 0.1 * sp, y: y - 0.1 * sp))
-            c.strokePath()
+        func shortRest(_ x: CGFloat, _ y: CGFloat, hooks: Int) {
+            let foot = hooks == 2 ? 2.0 * sp : 1.0 * sp, lean = 0.5 / 1.82
+            line(x + 0.48 * sp, y - 0.82 * sp, x + (0.48 * sp) - (foot + 0.82 * sp) * lean, y + foot, width: 0.17 * sp)
+            for hook in 0..<hooks {
+                let down = CGFloat(hook) * sp, x = x - down * lean, y = y + down
+                dot(x - 0.32 * sp, y - 0.55 * sp, 0.27 * sp)
+                c.setLineWidth(0.15 * sp)
+                c.move(to: CGPoint(x: x - 0.4 * sp, y: y - 0.36 * sp))
+                c.addQuadCurve(to: CGPoint(x: x + 0.46 * sp, y: y - 0.74 * sp), control: CGPoint(x: x + 0.1 * sp, y: y - 0.1 * sp))
+                c.strokePath()
+            }
         }
 
         // MARK: Pages
@@ -343,13 +378,44 @@ extension LeadSheet {
         // MARK: Systems
 
         let between = 8.5 * sp, staff = 4 * sp
-        // Busy pieces get three bars in a line.
-        let busy = bars.map { max($0.upper.filter { !$0.pitches.isEmpty }.count, $0.lower.filter { !$0.pitches.isEmpty }.count) }.sorted()
-        let inRow = o.kind != .chords && !busy.isEmpty && busy[busy.count * 3 / 4] > 5 ? 3 : 4
+        /// The sixteenths of a bar at which something is written, each with its distance from the bar's first note.
+        /// Short notes get more room than their length alone would give them, and so do sharps and flats.
+        func columns(_ bar: Bar) -> [(slot: Int, at: CGFloat)] {
+            let staves = piano ? [bar.upper, bar.lower] : o.kind == .melody ? [bar.melody] : []
+            let altered = (fifths > 0 ? [3, 0, 4, 1, 5, 2, 6] : [6, 2, 5, 1, 4, 0, 3]).prefix(abs(fifths))
+            var marked: Set<Int> = []
+            for events in staves {
+                // What was written earlier in the bar still holds, so going back to the key needs a sign as well.
+                var holds: [Int: Int] = [:]
+                for event in events.sorted(by: { $0.slot < $1.slot }) {
+                    for at in event.pitches.map(place) where at.accidental != holds[at.step] ?? (altered.contains(at.step % 7) ? fifths.signum() : 0) {
+                        holds[at.step] = at.accidental
+                        marked.insert(event.slot)
+                    }
+                }
+            }
+            let events = staves.flatMap { $0 }
+            var result: [(slot: Int, at: CGFloat)] = [(0, 0)]
+            for slot in Set(events.map(\.slot) + [slots]).subtracting([0]).sorted() {
+                let (before, at) = result[result.count - 1]
+                result.append((slot, at + pow(CGFloat(slot - before), 0.6) + (marked.contains(slot) ? 0.8 : 0)))
+            }
+            return result
+        }
+        func need(_ bar: Bar) -> CGFloat { o.kind == .chords ? 1 : (3.1 + columns(bar).last!.at * 1.85) * sp }
+        func head(_ first: Int) -> CGFloat { (first == 0 ? 8.6 : 5.4) * sp + CGFloat(abs(fifths)) * 1.05 * sp }
+        // As many bars in a line as fit, at most four. The last bar may squeeze in, so it does not stand alone.
+        var rows: [Range<Int>] = []
+        while (rows.last?.upperBound ?? 0) < bars.count {
+            let first = rows.last?.upperBound ?? 0, free = right - left - head(first)
+            var end = first + 1, used = need(bars[first])
+            while end < bars.count, end - first < 4, o.kind == .chords || used + need(bars[end]) <= free * (end == bars.count - 1 ? 1.12 : 1) { used += need(bars[end]); end += 1 }
+            rows.append(first..<end)
+        }
         /// Ties that still need their far end: pitch to where they began. A negative x came from the system above.
         var open: [[Int: (x: CGFloat, y: CGFloat, up: Bool)]] = [[:], [:]]
         func tie(_ x1: CGFloat, _ x2: CGFloat, _ at: CGFloat, below: Bool) {
-            guard x2 - x1 > 3 else { return }
+            guard x2 - x1 > 2 else { return }
             let lift: CGFloat = below ? 1 : -1, y0 = at + lift * 0.85 * sp, bulge = min(1.1 * sp, 0.42 * sp + (x2 - x1) * 0.035)
             let path = CGMutablePath()
             path.move(to: CGPoint(x: x1, y: y0))
@@ -358,20 +424,43 @@ extension LeadSheet {
             c.addPath(path); c.fillPath()
         }
 
-        for first in stride(from: 0, to: bars.count, by: inRow) {
-            let row = Array(bars[first..<min(first + inRow, bars.count)])
+        /// Joins the stems of a beat with one beam, and a second one where there are sixteenths.
+        func beam(_ stems: [(x: CGFloat, from: CGFloat, to: CGFloat, length: Int)], up: Bool) {
+            let d: CGFloat = up ? 1 : -1, a = stems[0], b = stems[stems.count - 1]
+            // The beam leans at most a little, and no stem gets shorter than it was.
+            let lean = min(max(b.to - a.to, -sp), sp) / (b.x - a.x)
+            let start = stems.map { ($0.to - ($0.x - a.x) * lean) * d }.min()! * d
+            func y(_ x: CGFloat) -> CGFloat { start + (x - a.x) * lean }
+            func bar(_ x1: CGFloat, _ x2: CGFloat, _ level: CGFloat) {
+                let down = d * level * 0.8 * sp, thick = d * 0.5 * sp, path = CGMutablePath()
+                path.move(to: CGPoint(x: x1, y: y(x1) + down)); path.addLine(to: CGPoint(x: x2, y: y(x2) + down))
+                path.addLine(to: CGPoint(x: x2, y: y(x2) + down + thick)); path.addLine(to: CGPoint(x: x1, y: y(x1) + down + thick))
+                path.closeSubpath(); c.addPath(path); c.fillPath()
+            }
+            bar(a.x - 0.45, b.x + 0.45, 0)
+            for (i, stem) in stems.enumerated() {
+                line(stem.x, stem.from, stem.x, y(stem.x), width: 0.9)
+                guard stem.length == 1 else { continue }
+                if i + 1 < stems.count, stems[i + 1].length == 1 { bar(stem.x - 0.45, stems[i + 1].x + 0.45, 1) }
+                else if i == 0 { bar(stem.x - 0.45, stem.x + 1.1 * sp, 1) }
+                else if stems[i - 1].length != 1 { bar(stem.x - 1.1 * sp, stem.x + 0.45, 1) }
+            }
+        }
+
+        for (r, range) in rows.enumerated() {
+            let first = range.lowerBound, row = Array(bars[range])
             let tops = row.flatMap { piano ? $0.upper : o.kind == .melody ? $0.melody : [] }
             let bottoms = row.flatMap { piano ? $0.lower : o.kind == .melody ? $0.melody : [] }
             // How far the notes reach above the top line and below the bottom one.
             var above = 2.2 * sp, below = single ? 2 * sp : sp
             for event in tops where !event.pitches.isEmpty {
                 let high = event.pitches.map { place($0).step }.max()!
-                above = max(above, CGFloat(high - 38) * sp / 2 + (event.up && event.length < 8 ? 3.6 : 0.7) * sp)
+                above = max(above, CGFloat(high - 38) * sp / 2 + (event.up && event.length < 16 ? 3.6 : 0.7) * sp)
             }
             let floor = piano ? 18 : 30
             for event in bottoms where !event.pitches.isEmpty {
                 let low = event.pitches.map { place($0).step }.min()!
-                below = max(below, CGFloat(floor - low) * sp / 2 + (!event.up && event.length < 8 ? 3.6 : 0.7) * sp)
+                below = max(below, CGFloat(floor - low) * sp / 2 + (!event.up && event.length < 16 ? 3.6 : 0.7) * sp)
             }
             if single, first == 0, o.kind == .melody { below += 14 }
             let names: CGFloat = 19, height = above + names + staff + (piano ? between + staff : 0) + below
@@ -379,8 +468,12 @@ extension LeadSheet {
             let top = y + names + above, low = piano ? top + staff + between : top, bottom = low + staff
             y += height + (piano ? 16 : 20)
 
-            let head = (first == 0 ? 8.6 : 5.4) * sp + CGFloat(abs(fifths)) * 1.05 * sp
-            let barWidth = (right - left - head) / CGFloat(inRow), end = left + head + CGFloat(row.count) * barWidth
+            let head = head(first), free = right - left - head
+            // Bars are as wide as their notes ask for. A short last line is not stretched.
+            let needs = row.map(need), most = needs.reduce(0, +)
+            let across = r == rows.count - 1 && r > 0 && row.count < rows[r - 1].count ? max(free * CGFloat(row.count) / CGFloat(rows[r - 1].count), min(most, free)) : free
+            let widths = needs.map { across * (0.5 / CGFloat(row.count) + 0.5 * $0 / most) }
+            let end = left + head + across
             for staffTop in piano ? [top, low] : [top] { for i in 0..<5 { line(left, staffTop + CGFloat(i) * sp, end, staffTop + CGFloat(i) * sp, width: 0.6) } }
             line(left, top, left, bottom, width: 0.8)
             if piano {
@@ -415,8 +508,13 @@ extension LeadSheet {
 
             var nameEnd = -CGFloat.infinity
             for (i, bar) in row.enumerated() {
-                let x0 = left + head + CGFloat(i) * barWidth, last = first + i == bars.count - 1
-                func xOf(_ slot: Int) -> CGFloat { x0 + 2.5 * sp + CGFloat(slot) / CGFloat(slots) * (barWidth - 3.1 * sp) }
+                let x0 = left + head + widths[..<i].reduce(0, +), barWidth = widths[i], last = first + i == bars.count - 1
+                let columns = columns(bar)
+                func xOf(_ slot: Int) -> CGFloat {
+                    let k = max(columns.firstIndex { $0.slot >= slot } ?? 0, 1), a = columns[k - 1], b = columns[k]
+                    let at = a.at + (b.at - a.at) * CGFloat(slot - a.slot) / CGFloat(b.slot - a.slot)
+                    return x0 + 2.5 * sp + at / columns.last!.at * (barWidth - 3.1 * sp)
+                }
                 if last { line(end - 4, top, end - 4, bottom, width: 0.7); box(end - 2.4, top, 2.4, bottom - top) }
                 else { line(x0 + barWidth, top, x0 + barWidth, bottom, width: 0.7) }
 
@@ -425,7 +523,7 @@ extension LeadSheet {
                     nameEnd = chordName(part.chord, x: x, y: top - above - 5, size: piano ? 12.5 : 14, most: end)
                 }
                 if o.kind == .chords {
-                    for beat in 0..<per { line(xOf(beat * 2) - 0.75 * sp, top + 3 * sp, xOf(beat * 2) + 0.75 * sp, top + sp, width: 0.42 * sp) }
+                    for beat in 0..<per { line(xOf(beat * 4) - 0.75 * sp, top + 3 * sp, xOf(beat * 4) + 0.75 * sp, top + sp, width: 0.42 * sp) }
                     continue
                 }
                 if first + i == 0 {
@@ -438,23 +536,22 @@ extension LeadSheet {
                     var holds: [Int: Int] = [:]
                     let altered = fifths > 0 ? [3, 0, 4, 1, 5, 2, 6] : [6, 2, 5, 1, 4, 0, 3]
                     func held(_ step: Int) -> Int { holds[step] ?? (altered.prefix(abs(fifths)).contains(step % 7) ? (fifths > 0 ? 1 : -1) : 0) }
-                    var beamFrom: (x: CGFloat, y: CGFloat)?
+                    var stems: [(x: CGFloat, from: CGFloat, to: CGFloat, length: Int)] = [], joined = 0
 
                     for event in events {
                         let x = event.length == slots && event.pitches.isEmpty ? x0 + barWidth / 2 : xOf(event.slot)
                         guard !event.pitches.isEmpty else {
                             switch event.length {
-                            case slots, 8: box(x - 0.7 * sp, staffTop + sp, 1.4 * sp, 0.55 * sp)
-                            case 6, 4: box(x - 0.7 * sp, staffTop + 1.45 * sp, 1.4 * sp, 0.55 * sp)
-                            case 3, 2: quarterRest(x, staffTop + 2 * sp)
-                            default: eighthRest(x, staffTop + 2 * sp)
+                            case slots, 16: box(x - 0.7 * sp, staffTop + sp, 1.4 * sp, 0.55 * sp)
+                            case 8: box(x - 0.7 * sp, staffTop + 1.45 * sp, 1.4 * sp, 0.55 * sp)
+                            case 4: quarterRest(x, staffTop + 2 * sp)
+                            default: shortRest(x, staffTop + 2 * sp, hooks: event.length == 1 ? 2 : 1)
                             }
-                            if event.length == 6 || event.length == 3, event.length != slots { dot(x + 1.3 * sp, staffTop + 1.5 * sp, 0.2 * sp) }
                             open[v] = [:]
                             continue
                         }
                         let notes = event.pitches.map { (pitch: $0, at: place($0)) }.sorted { $0.at.step < $1.at.step }
-                        let steps = notes.map(\.at.step), up = event.up, whole = event.length >= 8, hollow = event.length >= 4
+                        let steps = notes.map(\.at.step), up = event.up, whole = event.length >= 16, hollow = event.length >= 8
                         // In a second, one of the two heads moves to the other side of the stem.
                         var moved = [Bool](repeating: false, count: notes.count)
                         for k in up ? Array(notes.indices.dropFirst()) : Array(notes.indices.dropLast().reversed()) {
@@ -479,7 +576,7 @@ extension LeadSheet {
                             if whole { c.addPath(oval(hx, hy, 0.82 * sp, 0.5 * sp, 0)); c.addPath(oval(hx, hy, 0.42 * sp, 0.33 * sp, 60)); c.fillPath(using: .evenOdd) }
                             else if hollow { c.addPath(oval(hx, hy, 0.66 * sp, 0.46 * sp, -25)); c.addPath(oval(hx, hy, 0.55 * sp, 0.24 * sp, -32)); c.fillPath(using: .evenOdd) }
                             else { c.addPath(oval(hx, hy, 0.66 * sp, 0.46 * sp, -25)); c.fillPath() }
-                            if event.length == 6 || event.length == 3 {
+                            if event.length % 3 == 0 {
                                 dot(x + (moved.contains(true) && up ? shift : 0) + headWidth + 0.65 * sp, hy - ((step - bottomStep) % 2 == 0 ? sp / 2 : 0), 0.2 * sp)
                             }
                             if let from = open[v][notes[k].pitch] {
@@ -498,21 +595,14 @@ extension LeadSheet {
                             var to = up ? yOf(steps[steps.count - 1]) - 3.4 * sp : yOf(steps[0]) + 3.4 * sp
                             // A stem always reaches the middle line.
                             to = up ? min(to, staffTop + 2 * sp) : max(to, staffTop + 2 * sp)
-                            if event.beam == 2, let start = beamFrom {
-                                // Both stems end on one line that leans at most a little.
-                                let a = up ? min(start.y, to + sp) : max(start.y, to - sp), b = up ? min(to, start.y + sp) : max(to, start.y - sp)
-                                let thick = (up ? 1 : -1) * 0.5 * sp, path = CGMutablePath()
-                                path.move(to: CGPoint(x: start.x - 0.45, y: a)); path.addLine(to: CGPoint(x: sx + 0.45, y: b))
-                                path.addLine(to: CGPoint(x: sx + 0.45, y: b + thick)); path.addLine(to: CGPoint(x: start.x - 0.45, y: a + thick))
-                                path.closeSubpath(); c.addPath(path); c.fillPath()
-                                line(start.x, start.y, start.x, a, width: 0.9)
-                                line(sx, from, sx, b, width: 0.9)
-                                beamFrom = nil
+                            if event.beam > 0 { joined = event.beam; stems = [] }
+                            if joined > 0 {
+                                stems.append((sx, from, to, event.length))
+                                if stems.count == joined { beam(stems, up: up); joined = 0 }
                             } else {
                                 line(sx, from, sx, to, width: 0.9)
-                                if event.beam == 1 { beamFrom = (sx, to) }
-                                else if event.length == 1 {
-                                    let d: CGFloat = up ? 1 : -1, path = CGMutablePath()
+                                for hook in 0..<(event.length == 1 ? 2 : event.length < 4 ? 1 : 0) {
+                                    let d: CGFloat = up ? 1 : -1, to = to + d * CGFloat(hook) * 0.85 * sp, path = CGMutablePath()
                                     path.move(to: CGPoint(x: sx, y: to))
                                     path.addCurve(to: CGPoint(x: sx + 1.15 * sp, y: to + d * 2.9 * sp), control1: CGPoint(x: sx + 0.2 * sp, y: to + d * 1.3 * sp), control2: CGPoint(x: sx + 1.9 * sp, y: to + d * 1.5 * sp))
                                     path.addCurve(to: CGPoint(x: sx, y: to + d * 0.95 * sp), control1: CGPoint(x: sx + 1.55 * sp, y: to + d * 1.9 * sp), control2: CGPoint(x: sx + 0.4 * sp, y: to + d * 1.6 * sp))
