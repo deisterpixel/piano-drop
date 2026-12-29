@@ -115,6 +115,22 @@ struct ReadmeChord: View {
     }
 }
 
+/// The notes on staves above the falling notes.
+struct ReadmeScore: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x33244A), Color(hex: 0x110C18)], startPoint: .top, endPoint: .bottom)
+            ContentView()
+                .frame(width: 1120, height: 880)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 12).fill(Palette.background).shadow(color: .black.opacity(0.6), radius: 50, y: 24))
+        }
+        .frame(width: 1200, height: 950)
+        .clipped()
+    }
+}
+
 struct ReadmeLogo: View {
     let dark: Bool
 
@@ -133,8 +149,8 @@ struct ReadmeLogo: View {
 func renderReadmeArt(to folder: URL) throws {
     renderingArt = true
     // The same picture whatever is set on this Mac. Nothing of this is saved.
-    func set(largeChord: Bool) {
-        UserDefaults.standard.setVolatileDomain([Prefs.chords: true, Prefs.german: false, Prefs.handColors: true, Prefs.shownHands: ShownHands.both.rawValue,
+    func set(largeChord: Bool, score: Bool = false) {
+        UserDefaults.standard.setVolatileDomain([Prefs.chords: !score, Prefs.score: score, Prefs.scoreSize: 1.6, Prefs.german: false, Prefs.handColors: true, Prefs.shownHands: ShownHands.both.rawValue,
                                                  Prefs.keyHeight: KeySize.small, Prefs.largeChord: largeChord], forName: UserDefaults.argumentDomain)
     }
     set(largeChord: false)
@@ -163,6 +179,8 @@ func renderReadmeArt(to folder: URL) throws {
     }
     set(largeChord: true)
     try save(ReadmeChord(open: open), "chord.jpg", jpeg: true)
+    set(largeChord: false, score: true)
+    try save(ReadmeScore(), "score.jpg", jpeg: true)
     try save(ReadmeLogo(dark: false), "logo-light.png")
     try save(ReadmeLogo(dark: true), "logo-dark.png")
 }
