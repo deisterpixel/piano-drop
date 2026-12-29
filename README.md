@@ -17,7 +17,7 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 ![Model: Transkun](https://img.shields.io/badge/model-Transkun-8a5cd6)
 ![PyTorch](https://img.shields.io/badge/PyTorch-ee4c2c?logo=pytorch&logoColor=white)
 
-<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window with an open piece: a chord timeline, buttons for the arrangement and the lead sheet, the waveform, key, chord and notes of the moment, notes falling onto 88 keys in one colour for each hand, and hand positions for every chord">
+<img src="docs/hero.jpg" width="100%" alt="The Piano Drop window with an open piece: a chord timeline, buttons for the score, practice, the arrangement and the lead sheet, key, chord and notes of the moment, notes falling onto 88 keys in one colour for each hand, and hand positions for every chord">
 
 <sub>Rendered from the app with a made-up sample piece.</sub>
 
@@ -30,6 +30,10 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 <img src="docs/chord.jpg" width="100%" alt="The chord of the moment shown large above the falling notes, with a position for both hands and the next chord, and the same chord in a small window of its own">
 
 <sub>The chord of the moment, large in the app or in a window of its own.</sub>
+
+<img src="docs/score.jpg" width="100%" alt="The sample piece as black notes on white staves above the falling notes, with the notes that are playing lit in one colour for each hand">
+
+<sub>The score of the piece. What is playing lights up.</sub>
 
 </div>
 
@@ -47,9 +51,12 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 - **Large chord:** show the chord of the moment large above the notes, with a position for both hands, the next chord and the beats until then. **Detach** moves it to a small window of its own that can stay in front of other apps, for example on a second screen at the piano.
 - **Key and chords:** the app finds the key, the chord of the moment with its step in the key, and every chord change. **Chords in This Piece** lists each chord with a simple position for both hands. Click one to see it large; while the piece plays, the large view follows the music.
 - **Arrangement:** click **Arrangement** to see every bar with its chords, large enough to read at the piano, four bars to a line. The bar that is playing is marked, and a click on a bar plays from there. The keyboard and the chord list stay below.
+- **Score:** click **Score** to read along on staves, black on white, with the chord names above. The notes that are playing light up, and a click plays from there. Drag the handle below to make the notes larger or smaller.
+- **Practice:** click **Practice** to slow a piece down to half speed and to repeat a few bars. Drag across bars in the score to choose them.
+- **Trim:** cut off what you don't need at the start and end. Drag the two handles on the audio track, or let **Find Silence** set them. You are told how many notes would be cut, and the old files go to the Trash.
 - **Lead sheet as a PDF:** click **Lead Sheet** to save the piece on paper: both hands in notation, the melody on one staff, or only bars and chords to play along. Chord names stand above the bars, with a small keyboard diagram for each chord if you like.
 - **Tempo and bars:** the app estimates the tempo, 3/4 or 4/4 time and where the bars start. **Tempo & Bars** lets you correct all three, and the piece remembers it.
-- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Right-click a piece to rename it, save its files, show it in the Finder or delete it.
+- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Star your favorites, sort by date, name, length or key, and drag the edge to make the library wider. Right-click a piece to rename it, save its files, show it in the Finder or delete it.
 - **No silence:** silence before the first and after the last note is removed. You can turn this off.
 - **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model, with the key and chords as markers for your music software.
 - **The app keeps its own copies** of recordings and MIDI files, your files are never changed. Save the MIDI file wherever you like, or drag it straight into your music software.
@@ -86,6 +93,19 @@ The piece opens when it is done. Press the space bar to play it, click the chord
 1. Open a piece and click **Arrangement**. The falling notes make room for the bars; click **Arrangement** again to go back.
 2. If the bars do not sit right, click **Tempo & Bars**: set the tempo, halve or double it, switch between 3/4 and 4/4, or move the first beat earlier or later. **Back to the Estimate** undoes it.
 3. Click **Lead Sheet** next to it, or **Export Lead Sheet…** in the ••• menu. Choose what to show, a title and a name, check the preview and click **Save PDF…**.
+
+### Score and practice
+
+1. Click **Score** to show the notes on staves. Drag the handle below them to change their size; double-click it for the usual size.
+2. Click **Practice** and set the speed, from 50 to 100 %.
+3. Click **Repeat** or press R to play a few bars over and over. Choose them with the arrows, or drag across them in the score.
+
+### Trim
+
+1. Click **Trim** on the audio track, or **Trim…** in the ••• menu.
+2. Drag the left and right handle, or click **Find Silence**. Then click **Save**.
+
+The app's copies change, and the versions from before are in the Trash. A file you imported stays as it is.
 
 ### Large chord
 
@@ -128,7 +148,7 @@ Good to know:
 - **The notes keep the timing you played.** They are not aligned to a beat grid, and both hands share one track.
 - **Key and chords are estimates.** They work best when chords are played clearly. Single notes, fast runs and changes of key can be read differently from how you meant them.
 - **Tempo and bars are estimates too.** They fit best when the playing keeps a steady beat. Free playing often needs the tempo or the first beat set by hand, and a fast 3/4 can be read as 4/4.
-- **The lead sheet is a simplified score.** Rhythms are rounded to eighth notes, or to sixteenths in fast runs if you turn that on. Which hand plays a note is estimated from what a hand can reach and where it was before. Chords that last only one beat are left out.
+- **The score and the lead sheet are simplified.** Rhythms are rounded to eighth notes, or to sixteenths in fast runs, which you turn on for the lead sheet. Which hand plays a note is estimated from what a hand can reach and where it was before. Chords that last only one beat are left out.
 - **The very lowest and highest keys can be missed** (see [Accuracy](#accuracy)).
 
 ## How it works
@@ -140,7 +160,7 @@ Good to know:
 
 5. [`app/Meter.swift`](app/Meter.swift) finds the beat: it follows the note onsets with a tempo between 45 and 180 beats per minute and places the bar lines where chords change and bass notes fall. [`app/Hands.swift`](app/Hands.swift) shares the notes between the hands with a beam search over reach and movement, and [`app/LeadSheet.swift`](app/LeadSheet.swift) sets them in bars and draws the PDF itself, without a notation library.
 
-The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/ChordNow.swift`](app/ChordNow.swift) the large chord and its window, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
+The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/ChordNow.swift`](app/ChordNow.swift) the large chord and its window, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/Score.swift`](app/Score.swift) the notes on staves, [`app/Practice.swift`](app/Practice.swift) speed and repeats, [`app/Trim.swift`](app/Trim.swift) the trimming, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
 
 The Transkun code in [`transkun/`](transkun) is unchanged from the original. Its own README is in [`docs/transkun.md`](docs/transkun.md).
 
