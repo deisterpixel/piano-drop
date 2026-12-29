@@ -17,7 +17,13 @@ struct MidiFile {
 
     init(notes: [PianoNote]) { self.notes = notes }
 
-    init(_ data: Data) throws {
+    /// One message to an instrument, with its time in seconds.
+    private typealias Event = (time: Double, status: UInt8, a: Int, b: Int)
+
+    private static func isOff(_ e: Event) -> Bool { e.status >> 4 == 8 || (e.status >> 4 == 9 && e.b == 0) }
+
+    /// All messages in order, the resolution of the file and whether it has markers.
+    private static func read(_ data: Data) throws -> (events: [Event], division: Int, marked: Bool) {
         let b = [UInt8](data)
         func number(_ at: Int, _ count: Int) throws -> Int {
             guard at >= 0, at + count <= b.count else { throw CocoaError(.fileReadCorruptFile) }
@@ -28,7 +34,7 @@ struct MidiFile {
         guard division > 0, division < 0x8000 else { throw CocoaError(.fileReadCorruptFile) }
 
         var tempos: [(tick: Int, micros: Int)] = []
-        var events: [(tick: Int, status: UInt8, a: Int, b: Int)] = []
+        var events: [(tick: Int, status: UInt8, a: Int, b: Int)] = [], marked = false
         var chunk = 8 + (try number(4, 4))
         while chunk + 8 <= b.count {
             let end = min(chunk + 8 + (try number(chunk + 4, 4)), b.count)
@@ -54,6 +60,7 @@ struct MidiFile {
                     let type = b[i]; i += 1
                     let length = try variable()
                     if type == 0x51, length == 3 { tempos.append((tick, try number(i, 3))) }
+                    if type == 0x06 { marked = true }
                     i += length
                 case 0xF0, 0xF7: i += try variable()
                 case 0x80...0xEF:
@@ -76,15 +83,19 @@ struct MidiFile {
             }
             return (time + Double(tick - last) * Double(micros)) / Double(division) / 1e6
         }
-        var open: [Int: [(Double, Int)]] = [:], down: Double?
+        let timed = events.map { (tick: $0.tick, event: Event(seconds($0.tick), $0.status, $0.a, $0.b)) }
         // Note-offs first, so a repeated note ends before it starts again.
-        func isOff(_ e: (tick: Int, status: UInt8, a: Int, b: Int)) -> Bool { e.status >> 4 == 8 || (e.status >> 4 == 9 && e.b == 0) }
-        let ordered = events.enumerated().sorted {
-            ($0.element.tick, isOff($0.element) ? 0 : 1, $0.offset) < ($1.element.tick, isOff($1.element) ? 0 : 1, $1.offset)
-        }.map(\.element)
-        for event in ordered {
-            let time = seconds(event.tick)
-            if isOff(event) {
+        let ordered = timed.enumerated().sorted {
+            ($0.element.tick, isOff($0.element.event) ? 0 : 1, $0.offset) < ($1.element.tick, isOff($1.element.event) ? 0 : 1, $1.offset)
+        }.map(\.element.event)
+        return (ordered, division, marked)
+    }
+
+    init(_ data: Data) throws {
+        var open: [Int: [(Double, Int)]] = [:], down: Double?
+        for event in try Self.read(data).events {
+            let time = event.time
+            if Self.isOff(event) {
                 if var starts = open[event.a], !starts.isEmpty {
                     let (start, velocity) = starts.removeFirst()
                     open[event.a] = starts
@@ -102,6 +113,60 @@ struct MidiFile {
     }
 
     var end: Double { notes.map(\.end).max() ?? 0 }
+
+    /// The part of a file between two times, as a file of its own at 120 beats per minute. Notes struck
+    /// before the start are left out, those that sound beyond the end stop there.
+    static func trimming(_ data: Data, from: Double, to: Double) throws -> Data {
+        let (events, division, marked) = try read(data)
+        var out: [(tick: Int, bytes: [UInt8])] = []
+        func add(_ time: Double, _ status: UInt8, _ a: Int, _ b: Int) {
+            let tick = max(Int(((min(time, to) - from) * 2 * Double(division)).rounded()), 0)
+            out.append((tick, [status, UInt8(a)] + ((0xC0...0xDF).contains(status) ? [] : [UInt8(b)])))
+        }
+        struct Place: Hashable { var status: UInt8, number: Int }
+        // How each controller, program and so on stands, and the notes that are down.
+        var settings: [Place: Event] = [:], order: [Place] = [], held: [Place: Int] = [:], begun = false
+        func begin() {
+            guard !begun else { return }
+            begun = true
+            for place in order { if let e = settings[place] { add(from, e.status, e.a, e.b) } }
+        }
+        for event in events {
+            let time = event.time, kind = event.status >> 4, note = Place(status: event.status & 15, number: event.a)
+            if time >= from - 0.0005 { begin() }
+            if isOff(event) {
+                if let count = held[note], count > 0 { held[note] = count - 1; add(time, event.status, event.a, event.b) }
+            } else if kind == 9 {
+                if time >= from - 0.0005, time < to { held[note, default: 0] += 1; add(time, event.status, event.a, event.b) }
+            } else if time < to {
+                let place = Place(status: event.status, number: kind == 0xB || kind == 0xA ? event.a : 0)
+                if settings[place] == nil { order.append(place) }
+                settings[place] = event
+                if time >= from - 0.0005 { add(time, event.status, event.a, event.b) }
+            }
+        }
+        begin()
+        for (note, count) in held { for _ in 0..<count { add(to, 0x80 | note.status, note.number, 0) } }
+        // Pedals come up at the end, or players would let the last notes ring on.
+        for place in order where place.status >> 4 == 0xB && [64, 66, 67].contains(place.number) && settings[place]!.b > 0 { add(to, place.status, place.number, 0) }
+
+        func variable(_ value: Int) -> [UInt8] {
+            var out = [UInt8(value & 0x7F)], rest = value >> 7
+            while rest > 0 { out.insert(UInt8(rest & 0x7F) | 0x80, at: 0); rest >>= 7 }
+            return out
+        }
+        func four(_ n: Int) -> [UInt8] { [24, 16, 8, 0].map { UInt8(n >> $0 & 255) } }
+        var track: [UInt8] = [], last = 0
+        for event in out.enumerated().sorted(by: { ($0.element.tick, $0.offset) < ($1.element.tick, $1.offset) }).map(\.element) {
+            track += variable(event.tick - last) + event.bytes
+            last = event.tick
+        }
+        track += [1, 0xFF, 0x2F, 0]
+        let first: [UInt8] = [0, 0xFF, 0x51, 3, 0x07, 0xA1, 0x20, 0, 0xFF, 0x58, 4, 4, 2, 24, 8, 1, 0xFF, 0x2F, 0]
+        let file = Data(Array("MThd".utf8) + four(6) + [0, 1, 0, 2, UInt8(division >> 8), UInt8(division & 255)]
+            + Array("MTrk".utf8) + four(first.count) + first + Array("MTrk".utf8) + four(track.count) + track)
+        return marked ? try addingMarkers(Analysis(MidiFile(file)), to: file) : file
+    }
 
     /// Takes over a line of `listen.py`, without its first word: what is known from a time on
     /// replaces everything there was. Returns how much of the recording has been heard.

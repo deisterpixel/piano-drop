@@ -26,7 +26,12 @@ struct LeadSheet {
         var up = true
         /// How many notes the beam that starts here joins, or 0.
         var beam = 0
+        /// The sixteenth of the piece at which these notes were struck.
+        var onset = 0
     }
+
+    /// A key struck at a sixteenth of the piece.
+    struct Strike: Hashable { var left: Bool, slot: Int, pitch: Int }
 
     struct Bar {
         var upper: [Event] = [], lower: [Event] = [], melody: [Event] = []
@@ -40,6 +45,8 @@ struct LeadSheet {
     let loud: String
     /// Every chord once, in the order they come up.
     let chords: [Chord]
+    /// When the written notes really sound.
+    let played: [Strike: (start: Double, end: Double)]
 
     init(midi: MidiFile, analysis: Analysis, meter: Meter, sixteenths: Bool = false) {
         key = analysis.key
@@ -69,6 +76,7 @@ struct LeadSheet {
                 onsets[a] = entry
             }
             func emit(_ from: Int, _ to: Int, _ pitches: [Int]) {
+                let onset = from
                 var a = from
                 while a < to {
                     let bar = a / slots, p = a % slots, room = min(to - a, slots - p)
@@ -77,7 +85,7 @@ struct LeadSheet {
                         var q = p
                         while q < p + room {
                             let value = Self.value(at: q, most: p + room - q, slots: slots, rest: pitches.isEmpty)
-                            result[bar].append(Event(slot: q, length: value, pitches: pitches, tied: !pitches.isEmpty && a + q - p + value < to))
+                            result[bar].append(Event(slot: q, length: value, pitches: pitches, tied: !pitches.isEmpty && a + q - p + value < to, onset: onset))
                             q += value
                         }
                     }
@@ -102,6 +110,14 @@ struct LeadSheet {
         // The same hands as on the stage.
         let hands = zip(sounding, Hands.left(midi.notes))
         let left = hands.filter(\.1).map(\.0), right = hands.filter { !$0.1 }.map(\.0)
+        var played: [Strike: (start: Double, end: Double)] = [:]
+        if total > 0 {
+            for ((note, isLeft), key) in zip(hands, midi.notes) {
+                let strike = Strike(left: isLeft, slot: struck(note), pitch: note.pitch), old = played[strike]
+                played[strike] = (min(old?.start ?? key.start, key.start), max(old?.end ?? 0, key.end, key.start + 0.12))
+            }
+        }
+        self.played = played
         var upper = voice(right) { Array($0.sorted().suffix(5)) }
         var lower = voice(left) { Array($0.sorted().prefix(5)) }
         var melody = voice(right) { [$0.max()!] }
@@ -224,12 +240,88 @@ extension LeadSheet {
         return data as Data
     }
 
-    private func draw(_ o: Options, in c: CGContext) {
+    /// A few bars in a single line, for the window instead of paper. Lengths are in points.
+    struct Strip {
+        var bars: Range<Int>
+        var size: CGSize
+        var space: CGFloat
+        /// Room above and below the staves, counted in spaces between two lines.
+        var above: CGFloat, below: CGFloat
+        var ink: CGColor, faint: CGColor
+    }
+
+    /// Where everything went on a strip.
+    struct Layout {
+        struct Head { var path: CGPath, strike: Strike, hollow: Bool }
+        var heads: [Head] = []
+        /// Sixteenths of the piece and their places, from left to right.
+        var marks: [(slot: Int, x: CGFloat)] = []
+        var top: CGFloat = 0, bottom: CGFloat = 0
+    }
+
+    /// The sixteenths of a bar at which something is written, each with its distance from the bar's first note.
+    /// Short notes get more room than their length alone would give them, and so do sharps and flats.
+    private func columns(_ bar: Bar, _ kind: Kind) -> [(slot: Int, at: CGFloat)] {
+        let staves = kind == .piano ? [bar.upper, bar.lower] : kind == .melody ? [bar.melody] : [], fifths = key.fifths, slots = per * 4
+        let altered = (fifths > 0 ? [3, 0, 4, 1, 5, 2, 6] : [6, 2, 5, 1, 4, 0, 3]).prefix(abs(fifths))
+        var marked: Set<Int> = []
+        for events in staves {
+            // What was written earlier in the bar still holds, so going back to the key needs a sign as well.
+            var holds: [Int: Int] = [:]
+            for event in events.sorted(by: { $0.slot < $1.slot }) {
+                for at in event.pitches.map({ Self.place($0, fifths: fifths, minor: key.minor, tonic: key.tonic) })
+                where at.accidental != holds[at.step] ?? (altered.contains(at.step % 7) ? fifths.signum() : 0) {
+                    holds[at.step] = at.accidental
+                    marked.insert(event.slot)
+                }
+            }
+        }
+        let events = staves.flatMap { $0 }
+        var result: [(slot: Int, at: CGFloat)] = [(0, 0)]
+        for slot in Set(events.map(\.slot) + [slots]).subtracting([0]).sorted() {
+            let (before, at) = result[result.count - 1]
+            result.append((slot, at + pow(CGFloat(slot - before), 0.6) + (marked.contains(slot) ? 0.8 : 0)))
+        }
+        return result
+    }
+    private func need(_ bar: Bar, _ kind: Kind, _ sp: CGFloat) -> CGFloat { kind == .chords ? 1 : (3.1 + columns(bar, kind).last!.at * 1.85) * sp }
+    private func head(_ first: Int, _ sp: CGFloat) -> CGFloat { (first == 0 ? 8.6 : 5.4) * sp + CGFloat(abs(key.fifths)) * 1.05 * sp }
+
+    static let stripEdges: (left: CGFloat, right: CGFloat) = (30, 16)
+
+    /// The bars that fit in a strip this wide, strip after strip. Each one starts with the last bar of
+    /// the one before, so that the next bar is always in sight.
+    func strips(width: CGFloat, space sp: CGFloat) -> [Range<Int>] {
+        var pages: [Range<Int>] = [], first = 0
+        while first < bars.count {
+            let free = width - Self.stripEdges.left - Self.stripEdges.right - head(first, sp)
+            var end = first + 1, used = need(bars[first], .piano, sp)
+            while end < bars.count, used + need(bars[end], .piano, sp) <= free { used += need(bars[end], .piano, sp); end += 1 }
+            pages.append(first..<end)
+            if end == bars.count { break }
+            first = end - first > 2 ? end - 1 : end
+        }
+        return pages
+    }
+
+    /// How far the notes of the whole piece reach above and below the staves, in spaces.
+    var reach: (above: CGFloat, below: CGFloat) {
+        var above: CGFloat = 2.2, below: CGFloat = 1
+        func step(_ pitch: Int) -> Int { Self.place(pitch, fifths: key.fifths, minor: key.minor, tonic: key.tonic).step }
+        for bar in bars {
+            for event in bar.upper { if let high = event.pitches.map(step).max() { above = max(above, CGFloat(high - 38) / 2 + (event.up && event.length < 16 ? 3.6 : 0.7)) } }
+            for event in bar.lower { if let low = event.pitches.map(step).min() { below = max(below, CGFloat(18 - low) / 2 + (!event.up && event.length < 16 ? 3.6 : 0.7)) } }
+        }
+        return (above, below)
+    }
+
+    @discardableResult func draw(_ o: Options, in c: CGContext, strip: Strip? = nil) -> Layout {
+        var layout = Layout()
         let piano = o.kind == .piano, single = !piano
-        let sp: CGFloat = piano ? 6 : 7.5
-        let left: CGFloat = 50, right = Self.page.width - 48, slots = per * 4
+        let sp: CGFloat = strip?.space ?? (piano ? 6 : 7.5)
+        let left = strip == nil ? 50 : Self.stripEdges.left, right = strip.map { $0.size.width - Self.stripEdges.right } ?? Self.page.width - 48, slots = per * 4
         let fifths = key.fifths
-        let black = CGColor(gray: 0, alpha: 1), gray = CGColor(gray: 0.38, alpha: 1)
+        let black = strip?.ink ?? CGColor(gray: 0, alpha: 1), gray = strip?.faint ?? CGColor(gray: 0.38, alpha: 1)
         func font(_ name: String, _ size: CGFloat) -> CTFont { CTFontCreateWithName(name as CFString, size, nil) }
         let bold = "HelveticaNeue-Bold", regular = "HelveticaNeue"
 
@@ -243,6 +335,8 @@ extension LeadSheet {
             c.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
             c.textPosition = CGPoint(x: x - width * align, y: y)
             CTLineDraw(line, c)
+            // Drawing text leaves its colour behind, and the notes after it would take it on.
+            c.setFillColor(black)
             return width
         }
         func line(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, width: CGFloat = 0.7) {
@@ -324,10 +418,12 @@ extension LeadSheet {
             text("\(page)", font(regular, 8), x: right, y: Self.page.height - 26, align: 1, color: gray)
         }
         func newPage() {
-            if page > 0 { footer(); c.endPDFPage() }
-            page += 1
-            c.beginPDFPage(nil)
-            c.translateBy(x: 0, y: Self.page.height); c.scaleBy(x: 1, y: -1)
+            if strip == nil {
+                if page > 0 { footer(); c.endPDFPage() }
+                page += 1
+                c.beginPDFPage(nil)
+            }
+            c.translateBy(x: 0, y: strip?.size.height ?? Self.page.height); c.scaleBy(x: 1, y: -1)
             c.setFillColor(black); c.setStrokeColor(black)
             y = 54
         }
@@ -335,78 +431,58 @@ extension LeadSheet {
 
         // MARK: Title, tempo, chords of the piece
 
-        text(o.title, font(bold, 24), x: Self.page.width / 2, y: 72, align: 0.5)
-        if !o.author.isEmpty { text(o.author, font(regular, 11), x: right, y: 94, align: 1) }
-        c.addPath(oval(left + 3.4, 106, 3.4, 2.4, -25)); c.fillPath()
-        line(left + 6.3, 105.4, left + 6.3, 92.5, width: 0.9)
-        text("= \(tempo)", font(bold, 11), x: left + 11, y: 108.5)
-        y = 122
-        if o.grips, !chords.isEmpty {
-            let each = 6, shown = Array(chords.prefix(each * 2)), wide: CGFloat = 72, tall: CGFloat = 23
-            let whites = (48...71).filter { [0, 2, 4, 5, 7, 9, 11].contains($0 % 12) }, keyWidth = wide / CGFloat(whites.count)
-            let label = font(regular, 8)
-            let second = right - text("right hand", label, x: right, y: 108, align: 1, color: gray) - 5
-            dot(second, 105.2, 2)
-            let firstLabel = second - 12 - text("left hand", label, x: second - 12, y: 108, align: 1, color: gray) - 5
-            c.setLineWidth(0.8); c.strokeEllipse(in: CGRect(x: firstLabel - 2, y: 103.2, width: 4, height: 4))
-            for (i, chord) in shown.enumerated() {
-                let row = i / each, inRow = min(shown.count - row * each, each)
-                let cell = (right - left) / CGFloat(max(inRow, 4)), x = left + CGFloat(i % each) * cell + (cell - wide) / 2, top = y + CGFloat(row) * 50 + 14
-                chordName(chord, x: x + wide / 2, y: top - 5, size: 10.5, align: 0.5)
-                c.setLineWidth(0.6); c.stroke(CGRect(x: x, y: top, width: wide, height: tall))
-                for (k, pitch) in whites.enumerated() {
-                    if k > 0 { line(x + CGFloat(k) * keyWidth, top, x + CGFloat(k) * keyWidth, top + tall, width: 0.5) }
-                    if k + 1 < whites.count, whites[k + 1] - pitch == 2 { box(x + CGFloat(k + 1) * keyWidth - 1.7, top, 3.4, tall * 0.6) }
-                }
-                let grip = chord.grip
-                for (n, pitch) in ([grip.left] + grip.right).enumerated() {
-                    if let k = whites.firstIndex(of: pitch) {
-                        let spot = CGRect(x: x + (CGFloat(k) + 0.5) * keyWidth - 1.9, y: top + tall - 6.6, width: 3.8, height: 3.8)
-                        if n == 0 { c.setFillColor(gray: 1, alpha: 1); c.fillEllipse(in: spot); c.setFillColor(black); c.setLineWidth(0.9); c.strokeEllipse(in: spot) }
-                        else { c.fillEllipse(in: spot) }
-                    } else if let k = whites.firstIndex(of: pitch - 1) {
-                        // On a black key: a white dot, with a black centre for the left hand.
-                        let cx = x + CGFloat(k + 1) * keyWidth, cy = top + tall * 0.6 - 4
-                        c.setFillColor(gray: 1, alpha: 1); dot(cx, cy, 1.5); c.setFillColor(black)
-                        if n == 0 { dot(cx, cy, 0.6) }
+        if strip == nil {
+            text(o.title, font(bold, 24), x: Self.page.width / 2, y: 72, align: 0.5)
+            if !o.author.isEmpty { text(o.author, font(regular, 11), x: right, y: 94, align: 1) }
+            c.addPath(oval(left + 3.4, 106, 3.4, 2.4, -25)); c.fillPath()
+            line(left + 6.3, 105.4, left + 6.3, 92.5, width: 0.9)
+            text("= \(tempo)", font(bold, 11), x: left + 11, y: 108.5)
+            y = 122
+            if o.grips, !chords.isEmpty {
+                let each = 6, shown = Array(chords.prefix(each * 2)), wide: CGFloat = 72, tall: CGFloat = 23
+                let whites = (48...71).filter { [0, 2, 4, 5, 7, 9, 11].contains($0 % 12) }, keyWidth = wide / CGFloat(whites.count)
+                let label = font(regular, 8)
+                let second = right - text("right hand", label, x: right, y: 108, align: 1, color: gray) - 5
+                dot(second, 105.2, 2)
+                let firstLabel = second - 12 - text("left hand", label, x: second - 12, y: 108, align: 1, color: gray) - 5
+                c.setLineWidth(0.8); c.strokeEllipse(in: CGRect(x: firstLabel - 2, y: 103.2, width: 4, height: 4))
+                for (i, chord) in shown.enumerated() {
+                    let row = i / each, inRow = min(shown.count - row * each, each)
+                    let cell = (right - left) / CGFloat(max(inRow, 4)), x = left + CGFloat(i % each) * cell + (cell - wide) / 2, top = y + CGFloat(row) * 50 + 14
+                    chordName(chord, x: x + wide / 2, y: top - 5, size: 10.5, align: 0.5)
+                    c.setLineWidth(0.6); c.stroke(CGRect(x: x, y: top, width: wide, height: tall))
+                    for (k, pitch) in whites.enumerated() {
+                        if k > 0 { line(x + CGFloat(k) * keyWidth, top, x + CGFloat(k) * keyWidth, top + tall, width: 0.5) }
+                        if k + 1 < whites.count, whites[k + 1] - pitch == 2 { box(x + CGFloat(k + 1) * keyWidth - 1.7, top, 3.4, tall * 0.6) }
+                    }
+                    let grip = chord.grip
+                    for (n, pitch) in ([grip.left] + grip.right).enumerated() {
+                        if let k = whites.firstIndex(of: pitch) {
+                            let spot = CGRect(x: x + (CGFloat(k) + 0.5) * keyWidth - 1.9, y: top + tall - 6.6, width: 3.8, height: 3.8)
+                            if n == 0 { c.setFillColor(gray: 1, alpha: 1); c.fillEllipse(in: spot); c.setFillColor(black); c.setLineWidth(0.9); c.strokeEllipse(in: spot) }
+                            else { c.fillEllipse(in: spot) }
+                        } else if let k = whites.firstIndex(of: pitch - 1) {
+                            // On a black key: a white dot, with a black centre for the left hand.
+                            let cx = x + CGFloat(k + 1) * keyWidth, cy = top + tall * 0.6 - 4
+                            c.setFillColor(gray: 1, alpha: 1); dot(cx, cy, 1.5); c.setFillColor(black)
+                            if n == 0 { dot(cx, cy, 0.6) }
+                        }
                     }
                 }
+                y += CGFloat((shown.count - 1) / each + 1) * 50 + 4
             }
-            y += CGFloat((shown.count - 1) / each + 1) * 50 + 4
-        }
+        } else { y = 7 }
 
         // MARK: Systems
 
         let between = 8.5 * sp, staff = 4 * sp
-        /// The sixteenths of a bar at which something is written, each with its distance from the bar's first note.
-        /// Short notes get more room than their length alone would give them, and so do sharps and flats.
-        func columns(_ bar: Bar) -> [(slot: Int, at: CGFloat)] {
-            let staves = piano ? [bar.upper, bar.lower] : o.kind == .melody ? [bar.melody] : []
-            let altered = (fifths > 0 ? [3, 0, 4, 1, 5, 2, 6] : [6, 2, 5, 1, 4, 0, 3]).prefix(abs(fifths))
-            var marked: Set<Int> = []
-            for events in staves {
-                // What was written earlier in the bar still holds, so going back to the key needs a sign as well.
-                var holds: [Int: Int] = [:]
-                for event in events.sorted(by: { $0.slot < $1.slot }) {
-                    for at in event.pitches.map(place) where at.accidental != holds[at.step] ?? (altered.contains(at.step % 7) ? fifths.signum() : 0) {
-                        holds[at.step] = at.accidental
-                        marked.insert(event.slot)
-                    }
-                }
-            }
-            let events = staves.flatMap { $0 }
-            var result: [(slot: Int, at: CGFloat)] = [(0, 0)]
-            for slot in Set(events.map(\.slot) + [slots]).subtracting([0]).sorted() {
-                let (before, at) = result[result.count - 1]
-                result.append((slot, at + pow(CGFloat(slot - before), 0.6) + (marked.contains(slot) ? 0.8 : 0)))
-            }
-            return result
-        }
-        func need(_ bar: Bar) -> CGFloat { o.kind == .chords ? 1 : (3.1 + columns(bar).last!.at * 1.85) * sp }
-        func head(_ first: Int) -> CGFloat { (first == 0 ? 8.6 : 5.4) * sp + CGFloat(abs(fifths)) * 1.05 * sp }
+        func columns(_ bar: Bar) -> [(slot: Int, at: CGFloat)] { self.columns(bar, o.kind) }
+        func need(_ bar: Bar) -> CGFloat { self.need(bar, o.kind, sp) }
+        func head(_ first: Int) -> CGFloat { self.head(first, sp) }
         // As many bars in a line as fit, at most four. The last bar may squeeze in, so it does not stand alone.
         var rows: [Range<Int>] = []
-        while (rows.last?.upperBound ?? 0) < bars.count {
+        if let strip { rows = [strip.bars] }
+        while strip == nil, (rows.last?.upperBound ?? 0) < bars.count {
             let first = rows.last?.upperBound ?? 0, free = right - left - head(first)
             var end = first + 1, used = need(bars[first])
             while end < bars.count, end - first < 4, o.kind == .chords || used + need(bars[end]) <= free * (end == bars.count - 1 ? 1.12 : 1) { used += need(bars[end]); end += 1 }
@@ -463,15 +539,16 @@ extension LeadSheet {
                 below = max(below, CGFloat(floor - low) * sp / 2 + (!event.up && event.length < 16 ? 3.6 : 0.7) * sp)
             }
             if single, first == 0, o.kind == .melody { below += 14 }
+            if let strip { (above, below) = (strip.above * sp, strip.below * sp) }
             let names: CGFloat = 19, height = above + names + staff + (piano ? between + staff : 0) + below
-            if y + height > Self.page.height - 44 { newPage() }
+            if strip == nil, y + height > Self.page.height - 44 { newPage() }
             let top = y + names + above, low = piano ? top + staff + between : top, bottom = low + staff
             y += height + (piano ? 16 : 20)
 
             let head = head(first), free = right - left - head
             // Bars are as wide as their notes ask for. A short last line is not stretched.
             let needs = row.map(need), most = needs.reduce(0, +)
-            let across = r == rows.count - 1 && r > 0 && row.count < rows[r - 1].count ? max(free * CGFloat(row.count) / CGFloat(rows[r - 1].count), min(most, free)) : free
+            let across = r == rows.count - 1 && r > 0 && row.count < rows[r - 1].count ? max(free * CGFloat(row.count) / CGFloat(rows[r - 1].count), min(most, free)) : strip == nil ? free : min(free, most * 1.7)
             let widths = needs.map { across * (0.5 / CGFloat(row.count) + 0.5 * $0 / most) }
             let end = left + head + across
             for staffTop in piano ? [top, low] : [top] { for i in 0..<5 { line(left, staffTop + CGFloat(i) * sp, end, staffTop + CGFloat(i) * sp, width: 0.6) } }
@@ -501,7 +578,8 @@ extension LeadSheet {
                     text("4", digits, x: x, y: staffTop + 4 * sp, align: 0.5)
                 }
             }
-            if o.numbers, first > 0 { text("\(first + 1)", font(regular, 8), x: left, y: top - above - 5, color: gray) }
+            if strip != nil { (layout.top, layout.bottom) = (top, bottom) }
+            if strip == nil, o.numbers, first > 0 { text("\(first + 1)", font(regular, 8), x: left, y: top - above - 5, color: gray) }
 
             // Ties that come over from the line above start again here.
             for v in 0..<2 { for pitch in open[v].keys { open[v][pitch]!.x = -1 } }
@@ -514,6 +592,10 @@ extension LeadSheet {
                     let k = max(columns.firstIndex { $0.slot >= slot } ?? 0, 1), a = columns[k - 1], b = columns[k]
                     let at = a.at + (b.at - a.at) * CGFloat(slot - a.slot) / CGFloat(b.slot - a.slot)
                     return x0 + 2.5 * sp + at / columns.last!.at * (barWidth - 3.1 * sp)
+                }
+                if strip != nil {
+                    text("\(first + i + 1)", font(regular, 9), x: x0 + 2, y: bottom + below + 9, color: gray)
+                    for column in columns.dropLast(i == row.count - 1 ? 0 : 1) { layout.marks.append(((first + i) * slots + column.slot, xOf(column.slot))) }
                 }
                 if last { line(end - 4, top, end - 4, bottom, width: 0.7); box(end - 2.4, top, 2.4, bottom - top) }
                 else { line(x0 + barWidth, top, x0 + barWidth, bottom, width: 0.7) }
@@ -576,6 +658,10 @@ extension LeadSheet {
                             if whole { c.addPath(oval(hx, hy, 0.82 * sp, 0.5 * sp, 0)); c.addPath(oval(hx, hy, 0.42 * sp, 0.33 * sp, 60)); c.fillPath(using: .evenOdd) }
                             else if hollow { c.addPath(oval(hx, hy, 0.66 * sp, 0.46 * sp, -25)); c.addPath(oval(hx, hy, 0.55 * sp, 0.24 * sp, -32)); c.fillPath(using: .evenOdd) }
                             else { c.addPath(oval(hx, hy, 0.66 * sp, 0.46 * sp, -25)); c.fillPath() }
+                            if strip != nil {
+                                let path = whole ? oval(hx, hy, 0.82 * sp, 0.5 * sp, 0) : oval(hx, hy, 0.66 * sp, 0.46 * sp, -25)
+                                layout.heads.append(.init(path: path, strike: Strike(left: v == 1, slot: event.onset, pitch: notes[k].pitch), hollow: hollow))
+                            }
                             if event.length % 3 == 0 {
                                 dot(x + (moved.contains(true) && up ? shift : 0) + headWidth + 0.65 * sp, hy - ((step - bottomStep) % 2 == 0 ? sp / 2 : 0), 0.2 * sp)
                             }
@@ -622,7 +708,10 @@ extension LeadSheet {
             // Ties that go on in the next line run out to the end of this one.
             for v in 0..<2 { for (_, from) in open[v] where from.x > 0 { tie(from.x + 0.9 * sp, end - 1, from.y, below: from.up) } }
         }
-        footer()
-        c.endPDFPage()
+        if strip == nil {
+            footer()
+            c.endPDFPage()
+        }
+        return layout
     }
 }

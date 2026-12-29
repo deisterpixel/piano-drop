@@ -334,6 +334,7 @@ struct PieceStage: View {
     let open: OpenPiece
     let keyboard: Keyboard
     @ObservedObject var player = Player.shared
+    @ObservedObject var library = Library.shared
     @AppStorage(Prefs.german) private var german = false
 
     @AppStorage(Prefs.keyHeight) private var keyHeight = KeySize.small
@@ -352,17 +353,24 @@ struct PieceStage: View {
     var body: some View {
         GeometryReader { geo in
             // In a small window tall keys take the place of the sound, and never all of the notes.
-            let rest = geo.size.height - lines - (byHand ? HandBars.height : 0), roomy = rest - Self.sound - keyHeight >= 80
-            let keys = min(keyHeight, max(rest - (roomy ? Self.sound : 0) - 80, KeySize.small))
+            let trimming = library.trimming != nil, sound = trimming ? TrimStage.height + 2 : Self.sound
+            let rest = geo.size.height - lines - (byHand ? HandBars.height : 0), roomy = trimming || rest - sound - keyHeight >= 80
+            let keys = min(keyHeight, max(rest - (roomy ? sound : 0) - 80, KeySize.small))
             VStack(spacing: 0) {
-                if roomy {
+                if let range = library.trimming {
+                    // SwiftUI may still ask for the range after it is gone.
+                    TrimStage(open: open, range: Binding(get: { library.trimming ?? range }, set: { if library.trimming != nil { library.trimming = $0 } }))
+                    Rectangle().fill(Palette.accent.opacity(0.45)).frame(height: 2)
+                } else if roomy {
                     TimelineView(.animation(minimumInterval: 1 / 60, paused: !player.playing)) { _ in
                         let now = player.position
                         Canvas { drawSound($0, $1, now) }
                     }
                     .frame(height: Self.waveHeight + Self.pitchHeight)
-                    .overlay(alignment: .topLeading) { StageLabel("AUDIO").offset(x: 10, y: 6) }
                     .accessibilityHidden(true)
+                    .overlay(alignment: .topLeading) {
+                        HStack(spacing: 8) { StageLabel("AUDIO"); TrimButton(piece: open.piece) }.offset(x: 10, y: 6)
+                    }
                     Rectangle().fill(Palette.accent.opacity(0.45)).frame(height: 2)
                 }
                 TimelineView(.animation(minimumInterval: 1 / 15, paused: !player.playing)) { _ in

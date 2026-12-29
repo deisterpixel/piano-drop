@@ -75,7 +75,7 @@ iconutil -c icns "$ICONS" -o "$RES/AppIcon.icns"
 
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.0 \
   app/PianoDrop.swift app/Store.swift app/Stage.swift app/PieceViews.swift app/Settings.swift app/Library.swift app/Player.swift \
-  app/Music.swift app/Meter.swift app/Hands.swift app/Keys.swift app/ChordNow.swift app/LeadSheet.swift app/Arrangement.swift app/LiveRecorder.swift app/Listener.swift app/AppTap.swift app/ReadmeArt.swift -o "$APP/Contents/MacOS/PianoDrop"
+  app/Music.swift app/Meter.swift app/Hands.swift app/Keys.swift app/ChordNow.swift app/LeadSheet.swift app/Arrangement.swift app/LiveRecorder.swift app/Listener.swift app/AppTap.swift app/Score.swift app/Practice.swift app/Trim.swift app/ReadmeArt.swift -o "$APP/Contents/MacOS/PianoDrop"
 
 # Every program and library is signed on its own, from the inside out.
 STAMP=--timestamp; [ "$IDENTITY" != - ] || STAMP=--timestamp=none

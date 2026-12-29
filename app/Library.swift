@@ -18,6 +18,8 @@ struct Piece: Codable, Identifiable, Equatable {
     var tempo: Double?
     var per: Int?
     var shift: Int?
+    /// Optional, since libraries of older versions don't have it.
+    var favorite: Bool?
 
     var midiURL: URL { URL(filePath: midi) }
     var audioURL: URL { URL(filePath: audio) }
@@ -90,6 +92,9 @@ final class Library: ObservableObject {
     @Published var deleting: Piece?
     /// Whether the lead sheet of the open piece is being exported.
     @Published var exporting = false
+    /// What is left of the open piece when it is trimmed, or nothing while it isn't being trimmed.
+    @Published var trimming: ClosedRange<Double>?
+    @Published private(set) var saving = false
     private var selected: UUID?
 
     private struct Stored: Codable { var pieces: [Piece] }
@@ -161,12 +166,18 @@ final class Library: ObservableObject {
 
     /// Keeps only the given seconds of a recording. The original is replaced once the copy is complete.
     nonisolated static func cut(_ url: URL, from: Double, to: Double) throws {
+        guard let copy = try cutCopy(url, from: from, to: to) else { return }
+        defer { try? FileManager.default.removeItem(at: copy) }
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: copy)
+    }
+
+    /// The given seconds of a recording in a hidden file next to it, or nothing if that is all of it.
+    private nonisolated static func cutCopy(_ url: URL, from: Double, to: Double) throws -> URL? {
         let source = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let rate = source.processingFormat.sampleRate
         let start = AVAudioFramePosition(max(from, 0) * rate), end = min(AVAudioFramePosition(to * rate), source.length)
-        guard end > start, start > 0 || end < source.length else { return }
+        guard end > start, start > 0 || end < source.length else { return nil }
         let copy = url.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).\(url.pathExtension)")
-        defer { try? FileManager.default.removeItem(at: copy) }
         do {
             let target = try AVAudioFile(forWriting: copy, settings: source.fileFormat.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 65536) else { throw CocoaError(.fileWriteUnknown) }
@@ -176,8 +187,80 @@ final class Library: ObservableObject {
                 if buffer.frameLength == 0 { throw CocoaError(.fileReadCorruptFile) }
                 try target.write(from: buffer)
             }
-        }  // closing the file writes its header
-        _ = try FileManager.default.replaceItemAt(url, withItemAt: copy)
+        } catch {
+            try? FileManager.default.removeItem(at: copy)
+            throw error
+        }
+        return copy
+    }
+
+    /// Keeps only this part of the open piece. The files it had before are in the Trash afterwards.
+    func trim(to range: ClosedRange<Double>) {
+        guard let piece = open?.piece, !saving else { return }
+        Player.shared.pause()
+        saving = true
+        let cutting = piece.live && ownsRecording(piece)
+        Task {
+            defer { saving = false }
+            do {
+                let trimmed = try await Task.detached { try Self.trim(piece, to: range, cutting: cutting) }.value
+                guard let index = pieces.firstIndex(where: { $0.id == piece.id }) else { return }
+                // The star may have changed in the meantime.
+                let favorite = pieces[index].favorite
+                pieces[index] = trimmed
+                pieces[index].favorite = favorite
+                save()
+                if selected == piece.id { close(); select(pieces[index]) }
+            } catch { problem = "“\(piece.name)” could not be trimmed: \(error.localizedDescription)" }
+        }
+    }
+
+    /// Writes the trimmed files and puts them in the place of the old ones. A recording that is not
+    /// the app's own stays as it is: the piece then only plays the part in question.
+    private nonisolated static func trim(_ piece: Piece, to range: ClosedRange<Double>, cutting: Bool) throws -> Piece {
+        let manager = FileManager.default, from = range.lowerBound, to = range.upperBound
+        let data = try MidiFile.trimming(Data(contentsOf: piece.midiURL), from: from, to: to), midi = try MidiFile(data)
+        guard !midi.notes.isEmpty else { throw TrimProblem() }
+        var swaps: [(old: URL, new: URL)] = [], done: [(old: URL, trash: URL?)] = []
+        defer { for swap in swaps { try? manager.removeItem(at: swap.new) } }
+        let copy = piece.midiURL.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).mid")
+        swaps.append((piece.midiURL, copy))
+        try data.write(to: copy)
+        var trimmed = piece
+        trimmed.offset += from
+        if cutting, let audio = try cutCopy(piece.audioURL, from: piece.offset + from, to: piece.offset + to) {
+            swaps.append((piece.audioURL, audio))
+            trimmed.offset = 0
+        }
+        do {
+            for swap in swaps {
+                var trash: NSURL?
+                try manager.trashItem(at: swap.old, resultingItemURL: &trash)
+                done.append((swap.old, trash as URL?))
+                try manager.moveItem(at: swap.new, to: swap.old)
+            }
+        } catch {
+            for (old, trash) in done {
+                guard let trash else { continue }
+                try? manager.removeItem(at: old)
+                try? manager.moveItem(at: trash, to: old)
+            }
+            throw error
+        }
+        let key = Analysis(midi).key
+        trimmed.duration = to - from
+        trimmed.notes = midi.notes.count
+        (trimmed.tonic, trimmed.minor) = (key.tonic, key.minor)
+        return trimmed
+    }
+
+    private struct TrimProblem: LocalizedError { var errorDescription: String? { "There are no notes in this part." } }
+
+    func toggleFavorite(_ piece: Piece) {
+        guard let index = pieces.firstIndex(where: { $0.id == piece.id }) else { return }
+        pieces[index].favorite = pieces[index].favorite == true ? nil : true
+        if open?.piece.id == piece.id { open?.piece = pieces[index] }
+        save()
     }
 
     /// Copies a file into the app's folder, under a name that is free for the recording and its MIDI file.
@@ -283,6 +366,7 @@ final class Library: ObservableObject {
         selected = nil
         open = nil
         exporting = false
+        trimming = nil
         Player.shared.unload()
     }
 }
