@@ -21,23 +21,21 @@ final class Player: ObservableObject {
     private(set) var duration = 0.0
     private var offset = 0.0
     private var audio: AVAudioPlayer?
-    private var midi: AVMIDIPlayer?
+    private var midi: MidiSound?
     private var watcher: Timer?
     private var preferred = Sound.recording
 
     var position: Double {
         guard playing else { return resting }
-        let now = sound == .midi ? midi?.currentPosition ?? 0 : (audio?.currentTime ?? 0) - offset
+        let now = sound == .midi ? midi?.position ?? 0 : (audio?.currentTime ?? 0) - offset
         return min(max(now, 0), duration)
     }
 
     func load(_ open: OpenPiece) {
         unload()
         audio = try? AVAudioPlayer(contentsOf: open.piece.audioURL)
-        // Without a sound bank macOS uses its own piano.
-        midi = try? AVMIDIPlayer(contentsOf: open.piece.midiURL, soundBankURL: nil)
+        midi = try? MidiSound(open.piece.midiURL, pedal: open.midi.pedal, recording: open.piece.audioURL, offset: open.piece.offset, duration: open.piece.duration)
         audio?.enableRate = true
-        midi?.prepareToPlay()
         audio?.prepareToPlay()
         audio?.rate = Float(speed)
         offset = open.piece.offset
@@ -68,9 +66,9 @@ final class Player: ObservableObject {
             guard audio.play() else { return }
         case .midi:
             guard let midi else { return }
-            midi.currentPosition = resting
-            midi.play()
+            midi.position = resting
             midi.rate = Float(speed)
+            guard midi.play() else { return }
         }
         playing = true
         let timer = Timer(timeInterval: 0.02, repeats: true) { _ in MainActor.assumeIsolated { Player.shared.checkEnd() } }
@@ -90,6 +88,8 @@ final class Player: ObservableObject {
 
     private func checkEnd() {
         guard playing else { return }
+        // Plugging headphones in or out stops the sound of the MIDI file. It goes on from there.
+        if sound == .midi, let midi, !midi.running { let now = position; pause(); resting = now; play(); return }
         let running = sound == .midi ? midi?.isPlaying ?? false : audio?.isPlaying ?? false
         if let loop {
             // A player that has reached the end of its file cannot be sent back, so it turns just before.

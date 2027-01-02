@@ -9,7 +9,7 @@ enum Prefs {
     static let largeChord = "largeChord", chordOnTop = "chordWindowOnTop"
 
     static func register() {
-        UserDefaults.standard.register(defaults: [trim: true, pedal: true, markers: true, softest: 0, german: false, chords: true, chordOnTop: true, libraryWidth: Sidebar.width, scoreSize: 1.0])
+        UserDefaults.standard.register(defaults: [handColors: true, trim: true, pedal: true, markers: true, softest: 0, german: false, chords: true, chordOnTop: true, libraryWidth: Sidebar.width, scoreSize: 1.0])
         // Nobody should wonder tomorrow where the other hand has gone.
         UserDefaults.standard.removeObject(forKey: shownHands)
     }

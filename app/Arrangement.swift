@@ -10,7 +10,7 @@ struct ArrangementStage: View {
     @AppStorage(Prefs.german) private var german = false
     @State private var tuning = false
     @AppStorage(Prefs.keyHeight) private var keyHeight = KeySize.small
-    @AppStorage(Prefs.handColors) private var byHand = false
+    @AppStorage(Prefs.handColors) private var byHand = true
 
     private static let columns = 4, rowHeight = 92.0, gap = 10.0, label = 44.0, edge = 14.0
 

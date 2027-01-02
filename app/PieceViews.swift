@@ -349,11 +349,19 @@ struct Sidebar: View {
                 Text(all.isEmpty ? "Pieces you convert or record show up here." : "No favorites yet. Click the star next to a piece.")
                     .font(.system(size: 13)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
             }
-            ScrollView { LazyVStack(spacing: 4) { ForEach(pieces) { PieceRow(piece: $0, current: library.open?.piece.id == $0.id) } } }
+            ScrollView { LazyVStack(spacing: 4) { ForEach(pieces) { piece in
+                PieceRow(piece: piece, current: library.open?.piece.id == piece.id, marked: library.marked.contains(piece.id)) {
+                    library.click(piece, in: pieces, shift: $0.contains(.shift), command: $0.contains(.command))
+                }
+            } } }
+            if !library.marked.isEmpty { MarkedBar(pieces: pieces.filter { library.marked.contains($0.id) }) }
         }
         .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 16)
         .frame(width: wide)
         .background(Color(hex: 0x1D1628))
+        // Nothing out of sight may be deleted along.
+        .onChange(of: favoritesOnly) { library.unmark() }
+        .onDisappear { library.unmark() }
         .overlay(alignment: .trailing) { Rectangle().fill(start == nil ? Palette.divider : Palette.accent).frame(width: start == nil ? 1 : 2) }
         .overlay(alignment: .trailing) { edge }
         .zIndex(1)
@@ -386,14 +394,34 @@ struct Sidebar: View {
     }
 }
 
+/// What can be done with the marked pieces.
+private struct MarkedBar: View {
+    let pieces: [Piece]
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("\(pieces.count) selected").font(.system(size: 13, weight: .bold)).lineLimit(1)
+            Spacer(minLength: 0)
+            Button { Library.shared.deleting = pieces } label: { Label("Delete…", systemImage: "trash").font(.system(size: 12, weight: .bold)).frame(height: 28).padding(.horizontal, 10)
+                .overlay(Capsule().strokeBorder(Palette.outline)).contentShape(Capsule()) }
+                .keyboardShortcut(.delete, modifiers: .command).help("Move the selected pieces to the Trash")
+            Button { Library.shared.unmark() } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).frame(width: 28, height: 28).contentShape(Rectangle()) }
+                .keyboardShortcut(.cancelAction).help("Clear the selection").accessibilityLabel("Clear the selection")
+        }
+        .buttonStyle(.plain).padding(.leading, 10).padding(.trailing, 4).frame(height: 40)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Palette.divider))
+    }
+}
+
 private struct PieceRow: View {
-    let piece: Piece, current: Bool
+    let piece: Piece, current: Bool, marked: Bool
+    let click: (NSEvent.ModifierFlags) -> Void
     @AppStorage(Prefs.german) private var german = false
     @State private var hovering = false
 
     var body: some View {
         let tint = piece.live ? Palette.accent : Palette.teal, favorite = piece.favorite == true
-        Button { Library.shared.select(piece) } label: {
+        Button { click(NSApp.currentEvent?.modifierFlags ?? []) } label: {
             HStack(spacing: 10) {
                 Image(systemName: piece.live ? "waveform" : "music.note").font(.system(size: 14, weight: .bold)).foregroundStyle(tint)
                     .frame(width: 32, height: 32).background(RoundedRectangle(cornerRadius: 8).fill(tint.opacity(0.18)))
@@ -406,12 +434,12 @@ private struct PieceRow: View {
             }
             .lineLimit(1)
             .padding(8).padding(.trailing, 22)
-            .background(RoundedRectangle(cornerRadius: 10).fill(current ? Palette.divider : .clear))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(current ? Palette.outline : .clear))
+            .background(RoundedRectangle(cornerRadius: 10).fill(marked ? Palette.accent.opacity(0.22) : current ? Palette.divider : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(marked ? Palette.accent : current ? Palette.outline : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(current ? .isSelected : [])
+        .accessibilityAddTraits(current || marked ? .isSelected : [])
         .overlay(alignment: .trailing) {
             Button { Library.shared.toggleFavorite(piece) } label: {
                 Image(systemName: favorite ? "star.fill" : "star").font(.system(size: 13, weight: .semibold))
@@ -423,8 +451,29 @@ private struct PieceRow: View {
             .accessibilityLabel("Favorite").accessibilityAddTraits(favorite ? .isSelected : [])
         }
         .onHover { hovering = $0 }
-        .help("\(piece.name), \(piece.live ? "recorded live" : "from a file")")
-        .contextMenu { PieceActions(piece: piece) }
+        .help("\(piece.name), \(piece.live ? "recorded live" : "from a file"). Shift-click or Command-click to select several.")
+        .contextMenu {
+            let all = Library.shared.meant(by: piece)
+            if all.count > 1 { SeveralActions(pieces: all) } else { PieceActions(piece: piece) }
+        }
+    }
+}
+
+/// The menu of several marked pieces.
+private struct SeveralActions: View {
+    let pieces: [Piece]
+
+    var body: some View {
+        let favorites = pieces.allSatisfy { $0.favorite == true }
+        Group {
+            Button { NSWorkspace.shared.activateFileViewerSelecting(pieces.map(\.midiURL)) } label: { Label("Show in Finder", systemImage: "folder") }
+            Button { Library.shared.setFavorite(pieces, !favorites) } label: {
+                Label(favorites ? "Remove from Favorites" : "Add to Favorites", systemImage: favorites ? "star.slash" : "star")
+            }
+            Divider()
+            Button(role: .destructive) { Library.shared.deleting = pieces } label: { Label("Delete \(pieces.count) Pieces…", systemImage: "trash") }
+        }
+        .labelStyle(.titleAndIcon)
     }
 }
 
@@ -454,7 +503,7 @@ struct PieceActions: View {
             Button { Converter.shared.convertAgain(piece) } label: { Label("Convert Again", systemImage: "arrow.clockwise") }
                 .disabled(!FileManager.default.fileExists(atPath: piece.audio))
             Divider()
-            Button(role: .destructive) { Library.shared.deleting = piece } label: { Label("Delete…", systemImage: "trash") }
+            Button(role: .destructive) { Library.shared.deleting = [piece] } label: { Label("Delete…", systemImage: "trash") }
         }
         .labelStyle(.titleAndIcon)
     }
@@ -491,15 +540,21 @@ struct PieceQuestions: ViewModifier {
             } message: { piece in
                 Text(library.ownsRecording(piece) ? "The recording and the MIDI file get this name." : "The MIDI file gets this name. The recording keeps its own, another piece uses it too.")
             }
-            .alert("Delete “\(library.deleting?.name ?? "")”?", isPresented: shown(\.deleting), presenting: library.deleting) { piece in
-                Button("Move to Trash", role: .destructive) { library.delete(piece) }
+            .alert(question, isPresented: shown(\.deleting), presenting: library.deleting) { pieces in
+                Button("Move to Trash", role: .destructive) { library.delete(pieces) }
                 Button("Cancel", role: .cancel) {}
-            } message: { piece in
-                Text(library.ownsRecording(piece) ? "The MIDI file and the app’s copy of the recording move to the Trash. Files you imported stay where they are." : "The MIDI file moves to the Trash. The recording stays, another piece uses it too.")
+            } message: { pieces in
+                if pieces.count > 1 { Text("The MIDI files and the app’s copies of the recordings move to the Trash. Files you imported stay where they are.") }
+                else if let piece = pieces.first { Text(library.ownsRecording(piece) ? "The MIDI file and the app’s copy of the recording move to the Trash. Files you imported stay where they are." : "The MIDI file moves to the Trash. The recording stays, another piece uses it too.") }
             }
     }
 
-    private func shown(_ path: ReferenceWritableKeyPath<Library, Piece?>) -> Binding<Bool> {
+    private var question: String {
+        guard let pieces = library.deleting else { return "" }
+        return pieces.count == 1 ? "Delete “\(pieces[0].name)”?" : "Delete \(pieces.count) pieces?"
+    }
+
+    private func shown<T>(_ path: ReferenceWritableKeyPath<Library, T?>) -> Binding<Bool> {
         Binding(get: { library[keyPath: path] != nil }, set: { if !$0 { library[keyPath: path] = nil } })
     }
 }
