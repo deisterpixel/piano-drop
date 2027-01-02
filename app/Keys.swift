@@ -96,7 +96,7 @@ struct KeyGrip: View {
 /// The line above the falling notes: what the colours mean, which hands to show, and the size of the keys.
 struct StageControls: View {
     let resize: (Double) -> Void
-    @AppStorage(Prefs.handColors) private var byHand = false
+    @AppStorage(Prefs.handColors) private var byHand = true
     @AppStorage(Prefs.shownHands) private var hands = ShownHands.both
     static let height = 42.0
 

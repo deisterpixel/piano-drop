@@ -218,7 +218,7 @@ struct HarmonyBar: View {
     let chord: Chord?
     /// The notes that sound, all together or by hand.
     let notes: [(title: String, left: Bool?, notes: [Sounding])]
-    @AppStorage(Prefs.handColors) private var byHand = false
+    @AppStorage(Prefs.handColors) private var byHand = true
     @AppStorage(Prefs.german) private var german = false
 
     static let height = 64.0
@@ -338,7 +338,7 @@ struct PieceStage: View {
     @AppStorage(Prefs.german) private var german = false
 
     @AppStorage(Prefs.keyHeight) private var keyHeight = KeySize.small
-    @AppStorage(Prefs.handColors) private var byHand = false
+    @AppStorage(Prefs.handColors) private var byHand = true
     @AppStorage(Prefs.shownHands) private var hands = ShownHands.both
     @AppStorage(Prefs.largeChord) private var large = false
     @State private var bars = HandBars()
@@ -425,8 +425,13 @@ struct PieceStage: View {
         // Six seconds of the recording with this moment in the middle.
         let middle = Self.waveHeight / 2, seconds = 6.0
         if !open.wave.isEmpty {
-            let first = Int((now - seconds / 2) * OpenPiece.waveRate), count = Int(seconds * OpenPiece.waveRate)
-            let peaks = (first...first + count).map { open.wave.indices.contains($0) ? open.wave[$0] : (0, 0) }
+            // Nothing is drawn before the start and after the end, it would look like silence.
+            func x(_ time: Double) -> Double { (time - now + seconds / 2) / seconds * size.width }
+            for area in [(0, x(0)), (x(player.duration), size.width)] where area.1 > area.0 {
+                context.fill(Path(CGRect(x: area.0, y: 0, width: area.1 - area.0, height: Self.waveHeight)), with: .color(Palette.background.opacity(0.75)))
+            }
+            let first = max(Int((now - seconds / 2) * OpenPiece.waveRate), 0), last = min(Int((now + seconds / 2) * OpenPiece.waveRate) + 1, open.wave.count)
+            let peaks = first < last ? open.wave[first..<last] : []
             context.drawWave(peaks, middle: middle, height: 20) { (Double(first + $0) / OpenPiece.waveRate - now + seconds / 2) / seconds * size.width }
         }
         context.fill(Path(CGRect(x: size.width / 2 - 1, y: 0, width: 2, height: Self.waveHeight)), with: .color(Palette.accent))

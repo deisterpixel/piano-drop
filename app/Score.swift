@@ -95,7 +95,7 @@ struct ScoreStrip: View {
     let rest: Double
     @ObservedObject var player = Player.shared
     @AppStorage(Prefs.german) private var german = false
-    @AppStorage(Prefs.handColors) private var byHand = false
+    @AppStorage(Prefs.handColors) private var byHand = true
     /// The bar at which a part to repeat was begun with the mouse.
     @State private var anchor: Int?
     @AppStorage(Prefs.scoreSize) private var wanted = 1.0

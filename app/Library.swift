@@ -89,7 +89,11 @@ final class Library: ObservableObject {
     @Published var problem: String?
     /// The pieces the window asks about: a new name, or whether to delete.
     @Published var renaming: Piece?
-    @Published var deleting: Piece?
+    @Published var deleting: [Piece]?
+    /// Pieces marked with Shift or Command, to do something with all of them.
+    @Published private(set) var marked = Set<UUID>()
+    /// Where a range marked with Shift begins.
+    private var anchor: UUID?
     /// Whether the lead sheet of the open piece is being exported.
     @Published var exporting = false
     /// What is left of the open piece when it is trimmed, or nothing while it isn't being trimmed.
@@ -319,6 +323,44 @@ final class Library: ObservableObject {
             pieces.removeAll { $0.id == piece.id }
             save()
         } catch { problem = "“\(piece.name)” could not be deleted: \(error.localizedDescription)" }
+    }
+
+    func delete(_ several: [Piece]) {
+        // One after the other, as the last piece of a recording takes it along.
+        for piece in several { delete(piece) }
+        unmark()
+    }
+
+    /// A click on a piece in the list. Shift marks everything from the last click to here, Command one more.
+    func click(_ piece: Piece, in list: [Piece], shift: Bool, command: Bool) {
+        let from = anchor ?? selected
+        if shift, let from, let a = list.firstIndex(where: { $0.id == from }), let b = list.firstIndex(where: { $0.id == piece.id }) {
+            anchor = from
+            marked = Set(list[min(a, b)...max(a, b)].map(\.id))
+        } else if shift || command {
+            // The open piece looks marked already, so it counts.
+            if marked.isEmpty, let selected, selected != piece.id, list.contains(where: { $0.id == selected }) { marked = [selected] }
+            marked.formSymmetricDifference([piece.id])
+            anchor = piece.id
+        } else {
+            unmark()
+            anchor = piece.id
+            select(piece)
+        }
+    }
+
+    func unmark() {
+        if !marked.isEmpty { marked = [] }
+        anchor = nil
+    }
+
+    /// What a command on this piece is meant for: all marked pieces if it is one of them.
+    func meant(by piece: Piece) -> [Piece] {
+        marked.count > 1 && marked.contains(piece.id) ? pieces.filter { marked.contains($0.id) } : [piece]
+    }
+
+    func setFavorite(_ several: [Piece], _ favorite: Bool) {
+        for piece in several where (piece.favorite == true) != favorite { toggleFavorite(piece) }
     }
 
     func select(_ piece: Piece) {

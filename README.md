@@ -53,10 +53,10 @@ Drop in a WAV, MP3 or M4A of your playing, or record it live from an audio input
 - **Arrangement:** click **Arrangement** to see every bar with its chords, large enough to read at the piano, four bars to a line. The bar that is playing is marked, and a click on a bar plays from there. The keyboard and the chord list stay below.
 - **Score:** click **Score** to read along on staves, black on white, with the chord names above. The notes that are playing light up, and a click plays from there. Drag the handle below to make the notes larger or smaller.
 - **Practice:** click **Practice** to slow a piece down to half speed and to repeat a few bars. Drag across bars in the score to choose them.
-- **Trim:** cut off what you don't need at the start and end. Drag the two handles on the audio track, or let **Find Silence** set them. You are told how many notes would be cut, and the old files go to the Trash.
+- **Trim:** cut off what you don't need at the start and end. Drag the two handles on the audio track, or let **Find Silence** set them. Zoom in to place them exactly. You are told how many notes would be cut, and the old files go to the Trash.
 - **Lead sheet as a PDF:** click **Lead Sheet** to save the piece on paper: both hands in notation, the melody on one staff, or only bars and chords to play along. Chord names stand above the bars, with a small keyboard diagram for each chord if you like.
 - **Tempo and bars:** the app estimates the tempo, 3/4 or 4/4 time and where the bars start. **Tempo & Bars** lets you correct all three, and the piece remembers it.
-- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Star your favorites, sort by date, name, length or key, and drag the edge to make the library wider. Right-click a piece to rename it, show it in the Finder or delete it.
+- **Library:** a sidebar, hidden until you need it, keeps the pieces you recorded or imported. They open at once, without converting again. Star your favorites, sort by date, name, length or key, and drag the edge to make the library wider. Right-click a piece to rename it, show it in the Finder or delete it. To select several at once, hold Shift or Command while you click.
 - **No silence:** silence before the first and after the last note is removed. You can turn this off.
 - **Notes, velocities and sustain pedal** from the [Transkun](https://github.com/Yujia-Yan/Transkun) piano transcription model, with the key and chords as markers for your music software.
 - **The MIDI file lands next to the recording,** with the same name. An existing file is never overwritten; the new one gets a number instead.
@@ -103,7 +103,7 @@ The piece opens when it is done. Press the space bar to play it, click the chord
 ### Trim
 
 1. Click **Trim** on the audio track, or **Trim…** in the ••• menu.
-2. Drag the left and right handle, or click **Find Silence**. Then click **Save**.
+2. Drag the left and right handle, or click **Find Silence**. To see more detail, click the plus or pinch on the trackpad. Then click **Save**.
 
 A live recording and its MIDI file are cut, and the versions from before are in the Trash. If you imported the recording, only the MIDI file is cut and your recording stays as it is.
 
@@ -161,7 +161,7 @@ Good to know:
 
 5. [`app/Meter.swift`](app/Meter.swift) finds the beat: it follows the note onsets with a tempo between 45 and 180 beats per minute and places the bar lines where chords change and bass notes fall. [`app/Hands.swift`](app/Hands.swift) shares the notes between the hands with a beam search over reach and movement, and [`app/LeadSheet.swift`](app/LeadSheet.swift) sets them in bars and draws the PDF itself, without a notation library.
 
-The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/ChordNow.swift`](app/ChordNow.swift) the large chord and its window, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/Score.swift`](app/Score.swift) the notes on staves, [`app/Practice.swift`](app/Practice.swift) speed and repeats, [`app/Trim.swift`](app/Trim.swift) the trimming, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
+The app is written in SwiftUI. [`app/PianoDrop.swift`](app/PianoDrop.swift) holds the window and starts the converter, [`app/Stage.swift`](app/Stage.swift) draws the waveform, falling notes and keyboard, [`app/ChordNow.swift`](app/ChordNow.swift) the large chord and its window, [`app/Arrangement.swift`](app/Arrangement.swift) the bars and the export window, [`app/Score.swift`](app/Score.swift) the notes on staves, [`app/Practice.swift`](app/Practice.swift) speed and repeats, [`app/Trim.swift`](app/Trim.swift) the trimming, [`app/MidiSound.swift`](app/MidiSound.swift) plays the MIDI file as loud as the recording, [`app/LiveRecorder.swift`](app/LiveRecorder.swift) records audio inputs, and [`app/AppTap.swift`](app/AppTap.swift) records open apps with a Core Audio process tap. [`app/build.sh`](app/build.sh) puts a private copy of Python 3.10, the packages from [`app/requirements.txt`](app/requirements.txt) and the model into the app bundle, so the app keeps working wherever it is moved.
 
 The Transkun code in [`transkun/`](transkun) is unchanged from the original. Its own README is in [`docs/transkun.md`](docs/transkun.md).
 
